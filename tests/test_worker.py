@@ -15,6 +15,14 @@ if os.name=="nt":
 
 @unittest.skipUnless(os.name=="nt","Windows backend")
 class QueueTests(unittest.TestCase):
+    def test_excessive_lock_path_stops_before_probe(self):
+        import test_wait_archive as probes
+        base=Path.cwd()/("long-"*42)
+        with patch.object(probes,"Server") as server:
+            with self.assertRaisesRegex(ValueError,"目录过深"):
+                probes.test(base)
+            server.assert_not_called()
+
     def test_login_required_is_not_rate_limit(self):
         exc=RpcFailure("account/rateLimits/read","codex account authentication required to read rate limits",-32600)
         self.assertIn("登录",exc.diagnostic())

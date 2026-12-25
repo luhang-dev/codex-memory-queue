@@ -76,7 +76,11 @@ def replay_revision(root, reference):
 
 
 def test(base, long_form=True, desktop=CLI, *, held=False, history_reference=None):
-    root = base.resolve() / ("probe-" + uuid.uuid4().hex)
+    # Restart Manager expects a lock path below MAX_PATH even on long-path systems.
+    root = base.resolve() / ("probe-" + uuid.uuid4().hex[:24])
+    lock_sample = root / "thread-writer-locks" / (str(uuid.uuid4()) + ".lock")
+    if len(str(lock_sample).encode("utf-16le")) // 2 >= 260:
+        raise ValueError("本机应用数据目录过深，无法核对写入占用")
     assert not root.is_relative_to(HOME.resolve())
     root.mkdir()
     (root / 'memories_v2_1.sqlite').touch()

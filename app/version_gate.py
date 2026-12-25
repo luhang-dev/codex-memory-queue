@@ -197,7 +197,7 @@ def maintain(data, section, manifest):
                 require(sp.check_output(cmd,creationflags=FLAGS,timeout=20).decode().strip()==expected,
                         "内核与定向程序不匹配")
             item["stage"]="隔离复验"
-            with TemporaryDirectory(dir=data,prefix="validation-") as scratch:
+            with TemporaryDirectory(dir=data,prefix="v-") as scratch:
                 trial.regression(BUNDLE,desktop,Path(scratch))
             gate.check()
             item["tests"]=int(time.time())

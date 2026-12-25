@@ -2,16 +2,20 @@
 
 **把一条刚聊完的本机聊天移进「待归档」，让 Codex 提前提取记忆。** 看到标题末尾的 **（已提取）** 后，由你决定何时归档。
 
-[下载 Windows 安装包](https://github.com/luhang-dev/codex-memory-queue/releases/tag/v1.0.0) · [版本记录](https://github.com/luhang-dev/codex-memory-queue/releases) · [提前提取的实现](https://github.com/luhang-dev/codex-memory-queue/blob/main/engine/README.md)
+[下载 Windows 安装包](https://github.com/luhang-dev/codex-memory-queue/releases/tag/v1.0.1) · [版本记录](https://github.com/luhang-dev/codex-memory-queue/releases) · [提前提取的实现](https://github.com/luhang-dev/codex-memory-queue/blob/main/engine/README.md)
 
 这是独立开发的 Windows 工具。它用本机 Codex 账号运行，会消耗额度。请先用一条无敏感内容的普通聊天试用。不要把组织禁止处理的资料放进队列。
+
+## 从 1.0.0 升级
+
+单独解压 1.0.1，双击新版 `Upgrade.cmd`。保留原分组、回执和重试记录。新版本只在隔离测试目录里关闭插件下载，日常 Codex 的插件设置保持原样。遇到 Windows 文件占用时，已通过的测试仍然有效，后台在后续检查时另行清理。若正处于专用测试聊天的提取或整合阶段，请先等该次验证完成。尚未创建测试聊天、只在等待额度时可以升级。
 
 ## 第一次安装
 
 适用环境为 **Windows x64、Microsoft Store 版 Codex、已登录的 ChatGPT 账号**。需要能使用 V2 记忆、查询额度和创建当前用户的计划任务。暂不支持 macOS、ARM64、自定义服务地址或多配置方案。安装包已带 Python、配套命令行和专用引擎，无需手动编译。建议留出 4 GB 可用空间。
 
 1. 在 Codex 桌面版里先完成一次普通聊天。若已有「待归档」分组，先移出不希望提前提取的聊天。若还没有分组，安装程序会创建。
-2. 用已获仓库访问权的 GitHub 账号打开[发行页](https://github.com/luhang-dev/codex-memory-queue/releases/tag/v1.0.0)，在 **Assets** 下载 **CodexMemoryQueue-1.0.0-windows-x64.zip**。名为 Source code 的两个压缩包只有源代码。安装包也可由维护者直接提供。
+2. 用已获仓库访问权的 GitHub 账号打开[发行页](https://github.com/luhang-dev/codex-memory-queue/releases/tag/v1.0.1)，在 **Assets** 下载 **CodexMemoryQueue-1.0.1-windows-x64.zip**。名为 Source code 的两个压缩包只有源代码。安装包也可由维护者直接提供。
 3. 将 ZIP **全部解压**到一个普通本地文件夹，例如「下载」下的独立子目录。打开其中的 `CodexMemoryQueue`，双击 **Install.cmd**。使用平时运行 Codex 的 Windows 用户，不需要管理员权限。请保留这个解压目录，后续查看状态、暂停和卸载都从这里进入。
 4. 核对窗口显示的 Codex 目录、待绑定分组和设置。输入 **YES** 并回车。安装程序通过 Codex 接口按需开启 V2 记忆生成和使用，会影响该本地用户环境中的普通聊天。若不接受，直接回车取消。
 5. 重启 Codex，发起一次普通聊天并等它完成。双击 **Status.cmd**。首次检查会依次验证本机版本、聊天库兼容性和一条专用测试聊天。登录期间约每 5 分钟检查一次，首次验证可能跨多轮。验证期间请保留「待归档版本兼容性测试」，不要改名、续聊或移出它。
@@ -19,7 +23,7 @@
 **安装包校验**　发行页提供同名 `.sha256` 文件。在下载目录打开 PowerShell，运行下面的命令，将输出与校验文件逐位对照。自行编译的专用引擎没有 OpenAI 签名。如果来源或校验异常，请停止安装，不要关闭安全软件。
 
 ```powershell
-Get-FileHash .\CodexMemoryQueue-1.0.0-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\CodexMemoryQueue-1.0.1-windows-x64.zip -Algorithm SHA256
 ```
 
 ## 日常使用
@@ -52,6 +56,7 @@ Get-FileHash .\CodexMemoryQueue-1.0.0-windows-x64.zip -Algorithm SHA256
 | 非普通聊天、已置顶 | 取消置顶。智能体创建、附属或已禁用记忆的聊天保留原状 |
 | 同名分组、原分组丢失 | 保留原分组及其原名。删除再新建同名组会改变 ID，助手会停止处理 |
 | 复验失败、回执不明、版本冲突 | 保存现有目录并联系维护者。不要清空队列、删除验证记录或手工给聊天加后缀 |
+| 有隔离测试目录尚未清理 | 助手只会重试清理本版登记的临时目录。查看上方验证或提取状态即可，无需关闭插件或删除锁文件 |
 | 任务缺失或被禁用 | 确认当前 Windows 账号和组织策略允许计划任务，使用同版 Install.cmd 修复。任务名冲突时不要删除来源不明的任务 |
 | 本机应用数据目录过深 | Windows 占用查询要求锁文件路径短于 260 个字符。请先核对当前账号的本地应用数据路径，保留原始聊天与锁文件。不要用关闭占用检查的办法继续 |
 

@@ -3,6 +3,9 @@ import json
 import os
 import queue
 import sqlite3
+import shutil
+import stat
+from contextlib import contextmanager
 from pathlib import Path
 import re
 import subprocess as sp
@@ -156,9 +159,92 @@ class Guard:
         return True
 
 
+def _identity(path):
+    s=path.lstat()
+    require(stat.S_ISDIR(s.st_mode) and s.st_ino and
+            not s.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT,
+            "隔离目录身份异常")
+    return [s.st_dev,s.st_ino,s.st_ctime_ns if not hasattr(s,"st_birthtime_ns") else s.st_birthtime_ns]
+
+
+def _remove_readonly(func,path,error):
+    # Only a private, read-only regular file can have its attributes reset.
+    if getattr(error,"winerror",None)==5 and func in (os.unlink,os.remove):
+        s=os.lstat(path)
+        if (stat.S_ISREG(s.st_mode) and s.st_nlink==1 and
+                not s.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT and
+                s.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY):
+            os.chmod(path,stat.S_IWRITE)
+            func(path)
+            return
+    raise error
+
+
+def _discard(ticket):
+    # Derive the direct child from our ticket, never from a path in a JSON field.
+    match=re.fullmatch(r"cleanup-([0-9a-f]{12})\.json",ticket.name)
+    if not match:
+        return
+    folder=ticket.parent/("v-"+match[1])
+    for delay in (0,0.15,0.5,1):
+        try:
+            if delay:
+                time.sleep(delay)
+            if ticket.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                return
+            identity=load(ticket)
+            try:
+                if _identity(folder)!=identity:
+                    return
+            except FileNotFoundError:
+                ticket.unlink()
+                return
+            if not all(re.fullmatch(r"probe-[0-9a-f]{24}|smoke-[0-9a-f]{32}",p.name)
+                       for p in folder.iterdir()):
+                return
+            # Do not traverse junctions or touch a live clone's Git pack.
+            def fail(error):
+                raise error
+            for base,dirs,files in os.walk(folder,onerror=fail):
+                for name in dirs+files:
+                    if (Path(base)/name).lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                        return
+                if any(n.startswith("tmp_pack_") for n in files):
+                    return
+            if _identity(folder)!=identity:
+                return
+            shutil.rmtree(folder,onexc=_remove_readonly)
+            ticket.unlink()
+            return
+        except OSError as exc:
+            if getattr(exc,"winerror",None) not in (5,32,33,145):
+                return
+        except ValueError:
+            return
+
+
+def reap_probes(data):
+    # Called under worker.lock even when the next quota check is not yet due.
+    for ticket in data.glob("cleanup-*.json"):
+        _discard(ticket)
+
+
+@contextmanager
+def probe_workspace(data):
+    key=uuid.uuid4().hex[:12]
+    folder=data/("v-"+key)
+    ticket=data/("cleanup-"+key+".json")
+    folder.mkdir()
+    write(ticket,_identity(folder))
+    try:
+        yield folder
+    finally:
+        # Failed housekeeping must neither mask a test failure nor invalidate a pass.
+        _discard(ticket)
+
+
 def maintain(data, section, manifest):
     import validate_upgrade as trial
-    from tempfile import TemporaryDirectory
     from wait_archive import publish
     ident=installed()
     desktop=Path(ident["directory"])/"codex.exe"
@@ -197,8 +283,8 @@ def maintain(data, section, manifest):
                 require(sp.check_output(cmd,creationflags=FLAGS,timeout=20).decode().strip()==expected,
                         "内核与定向程序不匹配")
             item["stage"]="隔离复验"
-            with TemporaryDirectory(dir=data,prefix="v-") as scratch:
-                trial.regression(BUNDLE,desktop,Path(scratch))
+            with probe_workspace(data) as scratch:
+                trial.regression(BUNDLE,desktop,scratch)
             gate.check()
             item["tests"]=int(time.time())
             save()

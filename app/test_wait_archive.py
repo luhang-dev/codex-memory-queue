@@ -85,7 +85,7 @@ def test(base, long_form=True, desktop=CLI, *, held=False, history_reference=Non
     root.mkdir()
     (root / 'memories_v2_1.sqlite').touch()
     (root / "config.toml").write_text(
-        '[features]\nmemories=true\n[memories]\nversion="v2"\ngenerate_memories=true\nmin_rollout_idle_hours=12\n',
+        '[features]\nplugins=false\nmemories=true\n[memories]\nversion="v2"\ngenerate_memories=true\nmin_rollout_idle_hours=12\n',
         encoding='utf-8')
     with Server(root,desktop) as s:
         section = s.call("threadSection/create", {"name":w.NAME})["section"]["id"]

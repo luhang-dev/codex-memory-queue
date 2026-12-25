@@ -98,6 +98,7 @@ def process(root, data):
     v.require((root/"releases"/version).resolve()==BUNDLE,"当前任务和版本目录不匹配")
     digest=state["releases"][version]
     lifecycle._verify(BUNDLE,lifecycle._manifest(BUNDLE,digest),version)
+    v.reap_probes(data)
     config=lifecycle._read(data/"settings.json")
     v.require(config["home"]==str(HOME),"Codex 目录与首次绑定不一致，请检查 CODEX_HOME。")
     v.require(not (HOME/'tools/wait-archive-v2/enabled').exists(),"检测到旧待归档助手，请勿同时启用。")
@@ -164,6 +165,8 @@ def main():
             import time
             print("上次状态变更",time.strftime("%Y-%m-%d %H:%M:%S",time.localtime(report.stat().st_mtime)))
         print(report.read_text("utf-8-sig") if report.is_file() else "等待首次检查。")
+        if any(report.parent.glob("cleanup-*.json")):
+            print("有隔离测试目录尚未清理，后续检查会单独重试。")
     return 0
 
 

@@ -32,6 +32,8 @@ def regression(dest, desktop, base):
                     dict(os.environ,CODEX_HOME=str(self.home)),self.home)
     isolated=base/("smoke-"+uuid.uuid4().hex)
     isolated.mkdir()
+    # Never start a background marketplace clone in a disposable CODEX_HOME.
+    (isolated/"config.toml").write_text("[features]\nplugins=false\n",encoding="utf8")
     with Probe(isolated) as server:
         result=server.call("threadSection/list",{})
         require("data" in result,"候选程序无法读取分组")

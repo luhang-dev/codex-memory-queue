@@ -24,7 +24,7 @@
 
 ```powershell
 python -B -X utf8 -m unittest discover -s tests -v
-python -I -B -X utf8 package.py --python ..\inputs\python-3.14.11-embed-amd64.zip --cli ..\inputs\codex-0.180.0-win32-x64.tgz --executor ..\inputs\codex-exec-server.exe --engine ..\inputs\codex-app-server.exe --dest ..\dist\CodexMemoryQueue-1.0.0-windows-x64
+python -I -B -X utf8 package.py --python ..\inputs\python-3.14.11-embed-amd64.zip --cli ..\inputs\codex-0.180.0-win32-x64.tgz --executor ..\inputs\codex-exec-server.exe --engine ..\inputs\codex-app-server.exe --dest ..\dist\CodexMemoryQueue-1.0.1-windows-x64
 ```
 
 打包器只包含明确选定的应用代码、启动文件、说明、运行时和引擎。ZIP 内的 `SHA256SUMS` 列出所有内容文件。ZIP 外的同名 `.sha256` 用于验证下载。分发前核对清单、版本和路径，逐个检查新增文件，不要仅检查扩展名。
@@ -37,6 +37,12 @@ python -I -B -X utf8 package.py --python ..\inputs\python-3.14.11-embed-amd64.zi
 - 无模型验证使用隔离的模拟聊天和真实签名客户端，覆盖分页及旧聊天、人工改名、占用、消息变更、未知回执及分组移出。首次验证期间不会向用户队列发起定向提取。
 - 有额度后，用专用测试聊天核验唯一目标的官方任务和时间水位。只有在普通空闲期前启动且官方成功覆盖该版才算提前提取。若有结果，还需等待官方自然整合。再人工检查一条普通测试聊天和一条组外对照。不要用前台 OK、标题后缀或任务退出码代替提取证明。
 - 在私有仓库的 Release 中上传 ZIP 和校验文件，核对远端大小和摘要。发布说明需区分已完成的隔离测试和仍待实际账号核验的行为。不得附加个人运行日志。
+
+## 隔离环境的回收
+
+1.0.1 起，所有临时测试配置在首次启动前写入 `features.plugins=false`，避免未登录的测试环境拉取插件仓库。真实账号配置和生产启动参数沿用原值。使用发行包配套的 Python 3.14 运行 Windows 测试。测试用真实文件句柄复现共享冲突，分别核对已通过的验证不重跑、原始错误不被替换、释放后可回收以及同名异目录保留。
+
+清理记录只对应本机新建的独立目录。持有工作锁时比对目录身份，避开链接、未登记目录和正在写入的 Git 包。短时占用先有限重试，持续占用留待下次检查，不影响验证结论。旧版本没有对应清理记录的目录不会批量删除。
 
 ## 障碍处理
 

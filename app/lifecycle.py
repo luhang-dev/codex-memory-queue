@@ -281,6 +281,10 @@ def _manage(action, bundle, root, configure):
         raise ValueError("请先安装。")
     owner = state["owner"] if state else uuid.uuid4().hex
     current = state["version"] if state else None
+    if current and action in ("install","upgrade","rollback"):
+        pending=_read(root/"data/pending-update.json") or {}
+        if pending.get("pilot") and not pending.get("verified"):
+            raise ValueError("正在验证专用聊天，请等原任务核清后再换版。")
     releases = dict(state["releases"]) if state else {}
     task_status = _task("check", root, owner, current)
     if action == "uninstall":
@@ -343,6 +347,12 @@ def _manage(action, bundle, root, configure):
             raise
     if _task("check", root, owner, version) != "enabled":
         raise RuntimeError("计划任务没有启用，请重新运行安装。")
+    if action=="rollback":
+        path=root/"data/updates.json"
+        opts=_read(path) or {"channel":"stable"}
+        opts.update(skip=current,message="已回退，不再自动安装刚才的版本")
+        opts.pop("trial",None)
+        _write(path,opts)
     return f"已启用版本 {version}。登录期间每 5 分钟检查一次，数据目录 {settings.parent}"
 
 

@@ -4,7 +4,7 @@
 
 ## OpenAI Codex
 
-发行包中的命令行工具和专用引擎基于 [OpenAI Codex rust-v0.180.0](https://github.com/openai/codex/tree/cc8ab2ea5654c15673ca3095fee461c88429a0c3)。保留上游 [LICENSE](LICENSE) 和 [NOTICE](NOTICE)。上游组件适用其各自的许可条款。该许可文件随上游组件提供，本私有项目没有授予额外的公开分发权限。
+发行包中的命令行工具和专用引擎基于 [OpenAI Codex rust-v0.180.0](https://github.com/openai/codex/tree/cc8ab2ea5654c15673ca3095fee461c88429a0c3)。保留上游 [LICENSE](LICENSE) 和 [NOTICE](NOTICE)。上游组件适用其各自的许可条款。本项目的原创部分也采用 Apache License 2.0。第三方依赖保留各自的许可与版权声明。
 
 | 发行包文件 | 来源与处理 |
 | --- | --- |
@@ -12,11 +12,15 @@
 | `bin/codex-exec-server.exe` | 同版官方 Windows x64 配套执行器，原签名文件。来自对应版本的 Windows 发布包 |
 | `bin/codex-app-server.exe` | 本项目自行编译的修改版，未由 OpenAI 签名。它与上述可执行文件配套使用 |
 
-专用引擎只修改了 `codex-rs/state/src/runtime/memories.rs` 内第一阶段启动时的候选筛选。相同的启动请求只允许指定的一条本地、未归档、未置顶用户聊天提前参与筛选。要求分组名称、分组 ID、聊天 ID、更新时间、入组时间和记录文件路径匹配。修改见 [queue.patch](https://github.com/luhang-dev/codex-memory-queue/blob/main/engine/queue.patch)。构建准备还将 `Cargo.lock` 的本地占位版本对齐到工作区版本，外部依赖不变。保留上游记忆的读取、提示词、提取、汇总与整合流程。
+**修改声明**　相对上述 OpenAI 版本，本项目为提前提取修改了 `codex-rs/state/src/runtime/memories.rs` 内第一阶段启动时的候选筛选。相同的启动请求只允许指定的一条本地、未归档、未置顶用户聊天提前参与筛选。要求分组名称、分组 ID、聊天 ID、更新时间、入组时间和记录文件路径匹配。修改见 [queue.patch](https://github.com/luhang-dev/codex-memory-queue/blob/main/engine/queue.patch)。构建准备还将 `Cargo.lock` 的本地占位版本对齐到工作区版本，外部依赖不变。保留上游记忆的读取、提示词、提取、汇总与整合流程。
 
 ## Python
 
 随包附带 [CPython 3.14.11 Windows x64 嵌入版](https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip)。其许可和随附组件声明保存在发行包的 `runtime/LICENSE.txt`。程序只用标准库，不会替换系统 Python。
+
+请在安装或分发前阅读发行包内的 `runtime/LICENSE.txt`，特别是 **Additional Conditions for this Windows binary build** 一节。仅在接受其中 Microsoft Distributable Code 条款后安装、使用或再分发。保留程序原有声明与标识。补充说明见发行包中的 `PYTHON_NOTICES.txt` 和 `THIRD_PARTY_NOTICES.txt`。
+
+Before installing or redistributing, review and agree to the Microsoft Distributable Code terms under **Additional Conditions for this Windows binary build** in `runtime/LICENSE.txt`. Preserve the original notices. See the accompanying Python and dependency notices.
 
 ## 本地数据
 

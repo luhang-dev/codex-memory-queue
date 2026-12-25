@@ -10,11 +10,19 @@ import uuid
 BUNDLE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BUNDLE/'app'))
 import lifecycle
+import updates
 import version_gate as v
 import wait_archive as w
 from local_server import HOME, CLI, Server, RpcFailure
 
 NAME = "待归档"
+
+
+def update_choice():
+    print("使用前请阅读 THIRD_PARTY.md 和 runtime/LICENSE.txt 中 Microsoft 组件的附加条款。")
+    print("输入 YES 或 LOCAL 表示同意遵守上述组件条款。回车取消。")
+    print("默认每 6 小时从 GitHub 检查并安装签名稳定版。可通过 Updates.cmd 更改。")
+    return input("输入 YES 启用，LOCAL 仅手动更新 > ").strip()
 
 
 def preferences():
@@ -76,7 +84,8 @@ def configure(data):
             print("将通过 Codex 设置以下用户级选项，作用于此账号在本机的普通聊天。")
             for change in changes:
                 print(" ",change["keyPath"],"=",change["value"])
-        if input("确认启用请输入 YES，其他输入取消 > ").strip()!="YES":
+        answer=update_choice()
+        if answer not in ("YES","LOCAL"):
             raise ValueError("已取消，未启用计划任务。")
         v.require(preferences()==cfg and sections(client)==matches,"确认期间配置或分组变化，请重新安装。")
         if changes:
@@ -87,6 +96,7 @@ def configure(data):
     w.pending(HOME,section)
     for marker in ("enabled","fast-enabled"):
         (data/marker).touch(exist_ok=True)
+    lifecycle._write(data/"updates.json",{"channel":"stable" if answer=="YES" else "off"})
     return dict(home=str(HOME),section=section)
 
 
@@ -113,9 +123,13 @@ def process(root, data):
     v.require(str(uuid.UUID(section))==section,"分组 ID 无效")
     w.SECTION=section
     w.pending(HOME,section)
+    if updates.handle(root,state):
+        return 0
     gate=v.maintain(data,section,digest)
     if gate is None:
+        updates.finish(root,state,False)
         return 2 if v.load(data/"pending-update.json",{}).get("blocked") else 0
+    updates.finish(root,state,True)
     lines=w.run(HOME,section,data,execute=True,accelerate=True,gate=gate)
     return int(any(w.UNKNOWN in line or "核实失败" in line for line in lines))
 
@@ -137,9 +151,23 @@ def worker(root):
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument("action",choices=("install","upgrade","status","rollback","uninstall","run","pause","resume"))
+    parser.add_argument("action",choices=("install","upgrade","status","rollback","uninstall","run","pause","resume","updates","preflight"))
     parser.add_argument("--root",type=Path,default=Path(os.environ["LOCALAPPDATA"])/"CodexMemoryQueue")
     args=parser.parse_args()
+    args.root=Path(os.path.abspath(args.root))
+    if args.action=="preflight":
+        import validate_upgrade
+        desktop=Path(v.installed()["directory"])/"codex.exe"
+        v.trusted([desktop]+[p for p in (BUNDLE/"bin").glob("*.exe") if p.name!="codex-app-server.exe"])
+        # Keep cleanup tickets in the persistent worker directory if a plugin retains a file.
+        data=lifecycle._safe(args.root/"data")
+        v.require(BUNDLE.parent.parent==args.root and BUNDLE.parent.name.startswith("download-")
+                  and data.is_dir(),"仅允许在更新暂存区预检")
+        with v.probe_workspace(data) as scratch:
+            validate_upgrade.regression(BUNDLE,desktop,scratch)
+        return 0
+    if args.action=="updates":
+        return updates.menu(args.root)
     if args.action=="run":
         return worker(args.root)
     if args.action in ("pause","resume"):
@@ -151,6 +179,14 @@ def main():
         return 0
     if args.action=="install" and not (args.root/"current.json").exists():
         print("正在检查安装包。请保持窗口打开，稍后会显示授权选项。",flush=True)
+    if (args.action in ("install","upgrade") and (args.root/"data/settings.json").exists()
+            and not (args.root/"data/updates.json").exists()):
+        choice=update_choice()
+        if choice not in ("YES","LOCAL"):
+            print("已取消。")
+            return 0
+        lifecycle._write(lifecycle._safe(args.root/"data/updates.json"),
+                         {"channel":"stable" if choice=="YES" else "off"})
     if args.action=="uninstall" and input("移除助手和计划任务？输入 YES 确认 > ").strip()!="YES":
         print("已取消。")
         return 0
@@ -158,6 +194,7 @@ def main():
     if args.action in ("install","upgrade","rollback"):
         print("请重启 Codex 并完成一次普通聊天。首次复验需要几分钟。双击 Status.cmd 查看进度。")
     if args.action=="status" and (args.root/"current.json").exists():
+        print(updates.summary(args.root/"data"))
         report=args.root/"data/归档状态.txt"
         if v.load(args.root/"data/pause.json",{}).get("paused"):
             print("已手动暂停。双击 Resume.cmd 恢复。以下为上一次的记录。")

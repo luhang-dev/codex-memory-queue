@@ -13,7 +13,7 @@ NPM_SHA = 'd2lvL89PG2IqUOoF66EeGOUP9swhXcXDrjcEUqf0oEwa6jUWbGGpi6pnZWugr4UsqsHNc
 EXEC_SHA = '967a30b8c39b06985e5b2526dc14f6b2f4c53570bfb7f2cda7e100798ff74734'
 ROOT = Path(__file__).resolve().parent
 APP = ('main', 'lifecycle', 'wait_archive', 'version_gate', 'validate_upgrade',
-       'test_wait_archive', 'fast_intake', 'local_server')
+       'test_wait_archive', 'fast_intake', 'local_server', 'updates')
 
 
 def digest(f, algorithm='sha256'):
@@ -39,14 +39,23 @@ def copy_runtime(dest, python, cli, executor):
     shutil.copyfile(executor,out/'codex-exec-server.exe')
 
 
-def assemble(dest, engine):
+def assemble(dest, engine, notices):
     shutil.copyfile(engine,dest/'bin/codex-app-server.exe')
     (dest/'app').mkdir()
     for name in APP:
         shutil.copyfile(ROOT/'app'/(name+'.py'),dest/'app'/(name+'.py'))
-    for name in ('VERSION','README.md','LICENSE','NOTICE','THIRD_PARTY.md'):
+    for name in ('VERSION','README.md','README.en.md','LICENSE','NOTICE','THIRD_PARTY.md',
+                 'CONTRIBUTING.md','SECURITY.md','docs/demo.svg','engine/README.md'):
+        (dest/name).parent.mkdir(exist_ok=True)
         shutil.copyfile(ROOT/name,dest/name)
-    for cmd in sorted(ROOT.glob('*.cmd')):
+    shutil.copyfile(ROOT/'docs/PYTHON_NOTICES.txt',dest/'PYTHON_NOTICES.txt')
+    notice=notices/'THIRD_PARTY_NOTICES.txt'
+    report=json.loads((notices/'notices-report.json').read_text('utf8'))
+    if not notice.stat().st_size or digest(notice).hexdigest()!=report['notices_sha256']:
+        raise ValueError('Check third-party notices and generation report')
+    shutil.copyfile(notice,dest/notice.name)
+    for action in ('Install','Pause','Resume','Rollback','Status','Uninstall','Updates','Upgrade'):
+        cmd=ROOT/(action+'.cmd')
         (dest/cmd.name).write_bytes(cmd.read_text('ascii').replace('\n','\r\n').encode('ascii'))
     entries = sorted((p.relative_to(dest).as_posix(),digest(p).hexdigest())
                      for p in dest.rglob('*') if p.is_file())
@@ -62,9 +71,9 @@ def assemble(dest, engine):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser()
-    for name in ('python','cli','executor','engine','dest'):
+    for name in ('python','cli','executor','engine','notices','dest'):
         p.add_argument('--'+name,required=True,type=Path)
     args=p.parse_args()
     args.dest.mkdir()
     copy_runtime(args.dest,args.python,args.cli,args.executor)
-    assemble(args.dest,args.engine)
+    assemble(args.dest,args.engine,args.notices)

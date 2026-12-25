@@ -1,3 +1,9 @@
+Codex Memory Queue
+Copyright 2026 luhang-dev
+
+This project modifies the Codex first-stage intake filter for explicitly queued local conversations.
+Original upstream notice follows.
+
 OpenAI Codex
 Copyright 2025 OpenAI
 

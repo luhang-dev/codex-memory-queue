@@ -1,0 +1,23 @@
+--- a/codex-rs/state/src/runtime/memories.rs
++++ b/codex-rs/state/src/runtime/memories.rs
+@@ -255,7 +255,19 @@
+             .push(" AND ")
+             .push("threads.updated_at_ms")
+             .push(" <= ")
+-            .push_bind(idle_cutoff);
++            .push_bind(idle_cutoff.max(Utc::now().timestamp_millis()));
++        // Local archive intake: require exactly one queued, unchanged, unarchived chat.
++        // No fallback to ordinary chats, even on an absent or malformed request.
++        let Ok(request) = std::env::var("CODEX_WAIT_ARCHIVE_ONE") else {
++            return Ok(Vec::new());
++        };
++        builder.push(" AND length(threads.thread_section_id) > 0");
++        builder.push(" AND EXISTS (SELECT 1 FROM thread_sections s WHERE s.id = threads.thread_section_id AND s.name = '待归档')");
++        builder.push(" AND threads.attached_thread_parent_id IS NULL AND threads.is_pinned = 0");
++        builder.push(" AND threads.source IN ('vscode','cli') AND COALESCE(threads.thread_source,'user')='user'");
++        builder.push(" AND (threads.id,threads.updated_at_ms,threads.section_entered_at_ms,threads.rollout_path,threads.thread_section_id) = (SELECT json_extract(v,'$[0]'),json_extract(v,'$[1]'),json_extract(v,'$[2]'),json_extract(v,'$[3]'),json_extract(v,'$[4]') FROM (SELECT ");
++        builder.push_bind(request);
++        builder.push(" AS v))");
+         let scan_limit_i64 = i64::try_from(scan_limit).unwrap_or(i64::MAX);
+         builder.push(" ORDER BY threads.updated_at_ms DESC LIMIT ");
+         builder.push_bind(scan_limit_i64);

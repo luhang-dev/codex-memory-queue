@@ -1,0 +1,231 @@
+"""Bounded update gate. One lock is shared with the existing queue worker."""
+import json
+import os
+import queue
+import sqlite3
+from pathlib import Path
+import re
+import subprocess as sp
+import time
+import tomllib
+import uuid
+import hashlib
+from local_server import CLI, HOME, RpcFailure, BUNDLE
+
+FLAGS = sp.CREATE_NO_WINDOW
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def sha(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream,"sha256").hexdigest()
+
+
+PS = Path(os.environ["SystemRoot"])/"System32/WindowsPowerShell/v1.0/powershell.exe"
+SCRIPT = r"""
+$ErrorActionPreference="Stop"
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+$p=@(Get-AppxPackage -Name OpenAI.Codex)
+if($p.Count -ne 1 -or $p[0].Status -ne 'Ok' -or $p[0].SignatureKind -ne 'Store' -or
+   $p[0].PackageFamilyName -ne 'OpenAI.Codex_2p2nqsd0c76g0'){ throw 'package' }
+$d=Join-Path $p[0].InstallLocation 'app\resources'
+$e=Join-Path $d 'codex.exe'
+$old=@(Get-Process -Name codex -ErrorAction SilentlyContinue | Where-Object {
+  $_.Path -like '*\WindowsApps\OpenAI.Codex_*\app\resources\codex.exe' -and $_.Path -ne $e
+})
+if($old.Count -gt 0){throw 'previous desktop still running'}
+@{package=$p[0].Version.ToString();directory=$d}|ConvertTo-Json -Compress
+"""
+def shell(cmd):
+    env=dict(os.environ,PSModulePath=str(PS.parent/"Modules")+";"+str(Path(os.environ["ProgramFiles"])/"WindowsPowerShell/Modules"))
+    return sp.check_output([str(PS),"-NoProfile","-NonInteractive","-Command",cmd],
+                           timeout=75,creationflags=FLAGS,stderr=sp.DEVNULL,env=env).decode("utf-8-sig").strip()
+
+
+def load(path, default=None):
+    if not path.is_file():
+        return default
+    return json.loads(path.read_text("utf8"))
+
+
+def write(path, obj):
+    tmp=path.with_name(path.name+"."+uuid.uuid4().hex+".tmp")
+    with tmp.open("x",encoding="utf8") as f:
+        json.dump(obj,f,ensure_ascii=False,indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp,path)
+
+
+def stamp(p):
+    s=p.stat()
+    return [s.st_size,s.st_mtime_ns,s.st_ino]
+
+
+def installed():
+    p=json.loads(shell(SCRIPT))
+    p["cliStamp"]=stamp(CLI)
+    p["appStamp"]=stamp(Path(p["directory"])/"codex.exe")
+    return p
+
+
+def trusted(paths):
+    names=",".join("'"+str(p).replace("'","''")+"'" for p in paths)
+    result=shell("$ErrorActionPreference='Stop';foreach($f in @("+names+")){"
+                 "$s=Get-AuthenticodeSignature -LiteralPath $f;"
+                 "if($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'CN=\"?OpenAI OpCo, LLC\"?,'){throw 'unsigned'}};'OK'")
+    require(result=="OK","官方签名验证失败")
+
+
+def diagnostic(e):
+    if isinstance(e,RpcFailure):
+        return e.diagnostic()
+    if type(e) is ValueError and re.fullmatch(r"[\u4e00-\u9fff，。、：0-9 A-Za-z_-]{1,125}",str(e)):
+        return str(e)
+    if isinstance(e,OSError):
+        return f"{type(e).__name__} ({getattr(e,'winerror',None) or e.errno})"
+    return type(e).__name__
+
+
+def resume_later(item, message, delay):
+    when=int(time.time())+delay
+    item["retry_after"]=when
+    item["notice"]=message+time.strftime(" %Y-%m-%d %H:%M:%S 起自动复查。",time.localtime(when))
+
+
+def failed(item,e):
+    stage=item.get("stage","核对版本")
+    step=item.get("pilot",{}).get("step")
+    reason=diagnostic(e)
+    transient=isinstance(e,(OSError,sp.TimeoutExpired,queue.Empty)) or (
+        isinstance(e,sqlite3.OperationalError) and getattr(e,"sqlite_errorcode",None) in
+        (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED))
+    if isinstance(e,RpcFailure):
+        transient=e.code not in (-32601,-32602) and e.reason not in ("接口参数异常","服务请求交互")
+    if type(e) is ValueError and ("内核不同" in reason or "版本变化" in reason):
+        transient=True
+    # A submitted turn can only resume at proof(). Never repeat a write of unknown outcome.
+    if step in ("creating","starting") or stage=="启用新版本":
+        transient=False
+    if step=="submitted" and stage=="提交定向提取":
+        stage="提交结果待核，仅查原回执"
+    detail=f"{stage}失败（{reason}）。"
+    count=item.get("failures",0)+1
+    item.update(last_error=dict(at=int(time.time()),stage=stage,reason=reason),failures=count)
+    if transient:
+        resume_later(item,detail+"已保留队列。",min(300*2**min(count-1,4),3600))
+    else:
+        item["blocked"]=detail+"已暂停，需复核。保留队列，不自动重发。"
+
+
+def clear_wait(item):
+    for k in ("retry_after","notice","quota_wait","failures"):
+        item.pop(k,None)
+
+
+def memory_settings():
+    cfg=tomllib.loads((HOME/"config.toml").read_text("utf-8-sig"))
+    return (cfg.get("memories"),cfg.get("features",{}).get("memories"),
+            cfg.get("model_provider"),cfg.get("openai_base_url"),cfg.get("profile"))
+
+
+class Guard:
+    def __init__(self,data,record):
+        self.data=data
+        self.record=record
+        self.folder=BUNDLE
+        self.files=[BUNDLE/"bin"/name for name in ("codex.exe","codex-app-server.exe",
+            "codex-windows-sandbox-setup.exe","codex-code-mode-host.exe",
+            "codex-command-runner.exe","codex-exec-server.exe")]
+        self.stamps=[stamp(f) for f in self.files]
+
+    def check(self):
+        require(not (self.data/"suspended").exists(),"已暂停，需要人工核对")
+        require(all((self.data/name).is_file() for name in ("enabled","fast-enabled")),"已停用")
+        require(self.record["identity"]==installed(),"运行期间检测到版本变化")
+        require(self.stamps==[stamp(f) for f in self.files],"引擎文件变化")
+        settings=load(self.data/"settings.json")
+        require(settings["home"]==str(HOME) and self.record["section"]==settings["section"],
+                "本地目录或分组已更改")
+        require(sha(self.data.parent/"current.json")==self.record["pointer"],"安装记录变化")
+        require(memory_settings()==self.memory_config,"本轮记忆设置发生变化")
+        return True
+
+
+def maintain(data, section, manifest):
+    import validate_upgrade as trial
+    from tempfile import TemporaryDirectory
+    from wait_archive import publish
+    ident=installed()
+    desktop=Path(ident["directory"])/"codex.exe"
+    binding=dict(identity=ident,home=str(HOME),section=section,manifest=manifest)
+    record=dict(**binding,pointer=sha(data.parent/"current.json"))
+    gate=Guard(data,record)
+    gate.memory_config=memory_settings()
+    active=load(data/"active.json",{})
+    pending=data/"pending-update.json"
+    item=load(pending,{})
+    if item.get("binding")!=binding:
+        require(not item.get("pilot") or item.get("verified"),
+                "有未核清的旧验证，请恢复对应版核对，禁止重复创建")
+        item=dict(binding=binding)
+    if active.get("binding")==binding and active.get("verified"):
+        gate.check()
+        return gate
+    if item.get("blocked"):
+        publish(data,[item["blocked"]])
+        return None
+    if item.get("retry_after",0)>time.time():
+        publish(data,[item["notice"]])
+        return None
+    for key in ("retry_after","notice","quota_wait"):
+        item.pop(key,None)
+    def save():
+        write(pending,item)
+    try:
+        item["stage"]="校验两端与组件"
+        gate.check()
+        if not item.get("tests"):
+            publish(data,["正在隔离验证新版本，用户队列保持原状。"])
+            trusted([desktop]+[f for f in gate.files if f.name!="codex-app-server.exe"])
+            for cmd,expected in (([str(CLI),"--version"],"codex-cli 0.180.0"),
+                    ([str(BUNDLE/"bin/codex-app-server.exe"),"--version"],"codex-app-server 0.180.0")):
+                require(sp.check_output(cmd,creationflags=FLAGS,timeout=20).decode().strip()==expected,
+                        "内核与定向程序不匹配")
+            item["stage"]="隔离复验"
+            with TemporaryDirectory(dir=data,prefix="validation-") as scratch:
+                trial.regression(BUNDLE,desktop,Path(scratch))
+            gate.check()
+            item["tests"]=int(time.time())
+            save()
+        if not item.get("verified"):
+            item["stage"]="验证提前提取"
+            result=trial.pilot(data,item,gate,save)
+            if result:
+                waiting=item.get("quota_wait")
+                clear_wait(item)
+                text="验证中，保留用户队列。"+result
+                if waiting:
+                    resume_later(item,text,900)
+                    text=item["notice"]
+                save()
+                publish(data,[text])
+                return None
+            item["verified"]=int(time.time())
+            save()
+        gate.check()
+        item["stage"]="启用新版本"
+        clear_wait(item)
+        write(data/"active.json",item)
+        require(load(data/"active.json")==item,"启用记录读回失败")
+        write(pending,{})
+        return gate
+    except Exception as exc:
+        failed(item,exc)
+        save()
+        publish(data,[item.get("blocked") or item["notice"]])
+        return None

@@ -244,7 +244,7 @@ def probe_workspace(data):
 
 
 def same_engine_proof(data, active, binding):
-    """Carry forward the real engine trial only for a verified 1.1.0 -> 1.2.0 upgrade.
+    """Carry forward a verified trial only from a pinned, identical engine.
 
     Still run signature/version checks and isolate the new title/queue code. A copied
     identifier, an old success alone or a different installation doesn't qualify.
@@ -252,11 +252,15 @@ def same_engine_proof(data, active, binding):
     import lifecycle as lc
     import validate_upgrade as trial
     from wait_archive import read_history, digest, DONE
-    old_manifest = "4a69bee7f62ed4eb6276789257cb623813e04ab4eec65751652ca496fe5664a4"
+    known = {"1.1.0":"4a69bee7f62ed4eb6276789257cb623813e04ab4eec65751652ca496fe5664a4",
+             "1.2.0":"ca92bd261c6bc5cfee8fc08067a5aeecc2ab98b9f0cc9c605854fc49703e337d"}
     state = lc._state(data.parent / "current.json")
-    if (not state or state["version"] != "1.2.0" or state["previous"] != "1.1.0"
-            or state["releases"].get("1.1.0") != old_manifest
-            or state["releases"].get("1.2.0") != binding["manifest"]):
+    if not state or state["version"] != "1.2.1" or state["previous"] not in known:
+        return None
+    previous = state["previous"]
+    old_manifest = known[previous]
+    if (state["releases"].get(previous) != old_manifest
+            or state["releases"].get("1.2.1") != binding["manifest"]):
         return None
     old = active.get("binding", {})
     if (not active.get("verified") or not active.get("tests")
@@ -266,12 +270,40 @@ def same_engine_proof(data, active, binding):
     ident = old.get("identity", {})
     if any(ident.get(k) != binding["identity"][k] for k in ("package", "directory", "appStamp")):
         return None
+    origin, verified = previous, active["verified"]
+    history = read_history(data/"receipt.jsonl")
+    idle = memory_settings()[0].get("min_rollout_idle_hours", 6)*3600
     p = active.get("pilot") or {}
+    prior = active.get("prior_engine_trial")
+    if prior:
+        # 1.2.0 kept the worker and result of the single original trial.
+        # Require its unique completed receipt and recheck the original V2
+        # job against the current idle limit. Never trust a chain of flags.
+        origin = "1.1.0"
+        verified = prior.get("verified")
+        if (previous != "1.2.0" or p or prior.get("version") != origin
+                or not verified or verified > active["verified"]
+                or prior.get("manifest") != known[origin]
+                or state["releases"].get(origin) != known[origin]):
+            return None
+        matches = [(key, rec) for key, rec in history.items()
+                   if key.startswith(prior["id"] + "/") and rec.get("finished") == prior["finished"]
+                   and rec.get("action") == "add" and rec.get("state") == DONE]
+        if len(matches) != 1:
+            return None
+        key, rec = matches[0]
+        evidence = rec.get("proof")
+        if (not isinstance(evidence, list) or len(evidence) != 4
+                or type(evidence[1]) is not int or evidence[1] <= 0):
+            return None
+        p = dict(id=prior["id"], worker=prior["worker"], entered=int(key.split("/")[1]),
+                 version=evidence[1]*1000, idle=idle, step="marked", finished=prior["finished"],
+                 output=evidence[3] is not None, integration=prior["integration"])
     if (p.get("step") != "marked" or type(p.get("output")) is not bool
             or p.get("integration") != ("official-pass" if p["output"] else "no-output")
-            or p.get("idle") != memory_settings()[0].get("min_rollout_idle_hours", 6)*3600):
+            or p.get("idle") != idle):
         return None
-    prev = data.parent / "releases" / "1.1.0"
+    prev = data.parent / "releases" / previous
     prev_files = lc._manifest(prev, old_manifest)
     now_files = lc._manifest(BUNDLE, binding["manifest"])
     def engine_files(files):
@@ -285,15 +317,16 @@ def same_engine_proof(data, active, binding):
         return None
     if trial.proof(p) != (p["finished"], p["output"]):
         return None
-    rec = read_history(data/"receipt.jsonl").get(f"{p['id']}/{p['entered']}", {})
+    rec = history.get(f"{p['id']}/{p['entered']}", {})
     sec = p["version"] // 1000
-    if (rec.get("state") != DONE or rec.get("action") != "add"
-            or rec.get("target") != digest("待归档版本兼容性测试（已提取）")
+    action, suffix = ("add","（已提取）") if origin == "1.1.0" else ("mark-ready","（可归档）")
+    if (rec.get("state") != DONE or rec.get("action") != action
+            or rec.get("target") != digest("待归档版本兼容性测试"+suffix)
             or rec.get("finished") != p["finished"]
             or rec.get("proof") != ["done", sec, sec, sec if p["output"] else None]
             or (rec.get("version", -1) // 1000 != sec and rec.get("version") != p["version"]+1)):
         return None
-    return dict(version="1.1.0", manifest=old_manifest, verified=active["verified"],
+    return dict(version=origin, manifest=known[origin], verified=verified,
                 worker=p["worker"], id=p["id"], finished=p["finished"],
                 integration=p["integration"])
 

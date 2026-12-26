@@ -16,6 +16,8 @@
 
 The helper marks a chat ready when Codex V2 reports first-stage success for the latest version it checked, even if that stage produced no output. A chat explicitly excluded from memory processing (`memory_mode` set to `disabled` or `polluted`) can also qualify if it meets the other conditions. In that case, `Status.cmd` explains the exclusion. The helper does not wait for global memory consolidation or guarantee that Codex saved any particular detail.
 
+**Legacy chats excluded from memory processing** keep their original title. Renaming one can cause Codex to reload an earlier memory setting from disk. Once the chat is idle, check `Status.cmd` for 可归档 and the reason for the exclusion. If you used 1.2.0 on these chats, check the original memory setting.
+
 **（需核查）** means “check the status.” You don't have to decide whether a chat is worth remembering. The helper makes no extra model calls to judge that. Avoid forcing another extraction just to get a marker.
 
 ## Before you install
@@ -27,25 +29,25 @@ This independent project uses your signed-in Codex account. Validation and extra
 - The installer can enable V2 memory generation and use for **ordinary chats too**. Review the proposed changes before accepting. Move any chats you want to exclude out of an existing **待归档** section first.
 - macOS, ARM64, custom service endpoints and multiple profiles are unsupported. Avoid running two queue helpers against the same Codex home.
 
-**Windows x64 stable release 1.2.0** · [Download ZIP](https://github.com/luhang-dev/codex-memory-queue/releases/download/v1.2.0/CodexMemoryQueue-1.2.0-windows-x64.zip) · [Checksum](https://github.com/luhang-dev/codex-memory-queue/releases/download/v1.2.0/CodexMemoryQueue-1.2.0-windows-x64.zip.sha256)
+**Windows x64 stable release 1.2.1** · [Download ZIP](https://github.com/luhang-dev/codex-memory-queue/releases/download/v1.2.1/CodexMemoryQueue-1.2.1-windows-x64.zip) · [Checksum](https://github.com/luhang-dev/codex-memory-queue/releases/download/v1.2.1/CodexMemoryQueue-1.2.1-windows-x64.zip.sha256)
 
-**Already using 1.1.0 with default settings?** Signed automatic updates will install the new release. To check now, open `Updates.cmd` and choose **4**. The helper migrates old **（已提取）** markers only when its own records confirm it added them. It preserves manual edits. Wait for the new ready marker before archiving.
+**Already using 1.1.0 or 1.2.0 with default settings?** Signed automatic updates will install the new release. To check now, open `Updates.cmd` and choose **4**. The helper migrates old **（已提取）** markers only when its own records confirm it added them. It preserves manual edits. Wait for the new ready marker before archiving.
 
 Moving from 1.0.x requires one manual upgrade using `Upgrade.cmd` from the new package. Choose `YES` for signed stable updates every six hours or `LOCAL` for manual updates.
 
 ## Set up the Windows package
 
 1. Finish one ordinary chat in Codex. Under **Assets** on the release page, download the Windows x64 ZIP and its matching `.sha256` file. The “Source code” archives lack the bundled runtime and engine.
-2. In PowerShell, calculate the hash of your ZIP. For version 1.2.0 run
+2. In PowerShell, calculate the hash of your ZIP. For version 1.2.1 run
 
    ```powershell
-   Get-FileHash .\CodexMemoryQueue-1.2.0-windows-x64.zip -Algorithm SHA256
+   Get-FileHash .\CodexMemoryQueue-1.2.1-windows-x64.zip -Algorithm SHA256
    ```
 
    Compare all digits with the checksum file. The custom engine is built independently and has no OpenAI signature. Stop if the source or checksum is in doubt. Keep Windows security protections enabled.
 3. Extract the entire ZIP into a new local folder and keep it for later use. Open `CodexMemoryQueue` and double-click **Install.cmd** as your usual Windows user. No administrator privileges are required.
 4. The prompts are in Chinese. Check the Codex directory, section and user settings. Type `YES` to proceed or press Enter to cancel. You can also type `LOCAL` to disable automatic updates. The installer creates **待归档** if needed and binds to its unique ID.
-5. Restart Codex, complete another ordinary chat and open **Status.cmd**. Checks run about every five minutes while you are signed in. Initial compatibility checks can take several rounds. Upgrades from 1.1.0 to 1.2.0 can reuse a verifiable real engine trial on the same desktop, section and engine after fresh isolated tests. Leave the test chat **待归档版本兼容性测试** untouched until validation finishes.
+5. Restart Codex, complete another ordinary chat and open **Status.cmd**. Checks run about every five minutes while you are signed in. Initial compatibility checks can take several rounds. Upgrades from 1.1.0 or 1.2.0 to 1.2.1 can reuse a verifiable real engine trial on the same desktop, section and engine after fresh isolated tests. Leave the test chat **待归档版本兼容性测试** untouched until validation finishes.
 
 ## Queue a chat
 

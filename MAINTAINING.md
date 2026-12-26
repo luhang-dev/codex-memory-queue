@@ -18,7 +18,8 @@
 
 - 用户自行在 Codex 中移入和归档。程序只通过官方改名接口更新标题，不发送通知。按入组身份、原文件、官方成功水位和本地标题回执核验。第一阶段成功含无输出即可放行，无须等待全局摘要。单条明确 disabled、polluted 时保持原设置，注明无需参加记忆。普通空闲、当前任务、关联聊天、排队、占用和身份保护仍适用。
 - 仅原有用户主聊天可以请求提前提取。AI 新建的独立会话等官方自然处理。久候复核阈值取入组后 24 小时和最近更新后普通空闲期再加 12 小时中的较晚时刻。需核查永远不能当成成功。保护条件阻止改名时，优先保留原件，在状态中说明原因。
-- 1.2.0 对 1.1.0 只迁移有匹配本机回执的旧后缀。升级后先做隔离回归测试。桌面身份、分组、引擎、运行时、普通空闲期和历史验证均可核实时，记录原始试验来源，不对同一引擎重建付费测试聊天。其他版本仍按正常验证流程处理。
+- 1.2.1 从 1.1.0 或 1.2.0 升级时，只迁移有匹配本机回执的旧后缀。升级后先做隔离回归测试。桌面身份、分组、引擎、运行时、普通空闲期和历史验证均可核实时，记录原始试验来源，不对同一引擎重建付费测试聊天。其他版本仍按正常验证流程处理。
+- 旧格式的官方改名流程会从文件还原记忆模式。对记忆已排除或模式未知的旧格式聊天，不发送任何改名请求。空闲且明确排除的条目仅在状态显示可归档。复验须在无回执时核对原模式、标题和调用记录，并用分页格式作对照。1.2.0 已撤回，勿用作新安装包。
 - 新标题操作使用独立回执类型。退回 1.1.0 后，旧客户端只会跳过同次入组的新标记，移出再移入会打破这种保护，可能叠加旧后缀。重新升级后复查。原回执不要删。
 
 ## 制作发行包
@@ -32,7 +33,7 @@
 ```powershell
 python -B -X utf8 -m unittest discover -s tests -v
 python -I -B -X utf8 tools/notices.py --rs ..\build\codex-rs --out ..\notices --fetch
-python -I -B -X utf8 package.py --notices ..\notices --python ..\inputs\python-3.14.11-embed-amd64.zip --cli ..\inputs\codex-0.180.0-win32-x64.tgz --executor ..\inputs\codex-exec-server.exe --engine ..\inputs\codex-app-server.exe --dest ..\dist\CodexMemoryQueue-1.2.0-windows-x64
+python -I -B -X utf8 package.py --notices ..\notices --python ..\inputs\python-3.14.11-embed-amd64.zip --cli ..\inputs\codex-0.180.0-win32-x64.tgz --executor ..\inputs\codex-exec-server.exe --engine ..\inputs\codex-app-server.exe --dest ..\dist\CodexMemoryQueue-1.2.1-windows-x64
 ```
 
 对照[依赖声明生成说明](docs/dependencies.md)，逐项复核 notices-report.json 的缺项、版本、嵌套依赖和来源。只有 THIRD_PARTY_NOTICES.txt 进入发行包。Python 的附加说明来自 docs/PYTHON_NOTICES.txt，随运行时版本一起复查。不得把未解决的分发问题当作已通过。

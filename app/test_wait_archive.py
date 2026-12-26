@@ -209,8 +209,18 @@ def test(base, long_form=True, desktop=CLI, *, held=False, history_reference=Non
     assert get()==w.READY,get()
     assert fast()[0]==w.READY
     assert '撤销' in w.decision(root,section,tid,time.time(),{})[0]
-    sql('state_5',"update threads set memory_mode='disabled' where id=?",tid)
-    assert get()==w.READY and fast()[0]==w.READY
+    for excluded in ("disabled","polluted"):
+        sql('state_5',"update threads set memory_mode=? where id=?",excluded,tid)
+        if mode=="legacy":
+            # Legacy name updates reconcile mode from the rollout and can undo
+            # a SQLite-only exclusion. The helper must not send such an update.
+            assert "不参加记忆" in submit() and "可归档" in fast()[0]
+            assert not calls and not log.exists()
+            from contextlib import closing
+            with closing(w.connect(root)) as db:
+                assert db.execute("select memory_mode from threads where id=?",(tid,)).fetchone()[0]==excluded
+        else:
+            assert get()==w.READY and fast()[0]==w.READY
     sql('state_5',"update threads set memory_mode='enabled' where id=?",tid)
     move(None)
     assert submit()==w.CANCEL and not log.exists()
@@ -376,6 +386,8 @@ def test(base, long_form=True, desktop=CLI, *, held=False, history_reference=Non
     assert review==w.REVIEWED,review
     assert next(reversed(w.read_history(log)))!=previous_entry
     verify("新版手改"+w.REVIEW_SUFFIX)
+    status, pending = w.assess(root,section,tid,later,w.read_history(log),intake=True)
+    assert status==w.REVIEWED and not w.allow_request(status,pending,root,tid,None)
     with closing(w.connect(root)) as db:
         latest=db.execute("select updated_at from threads where id=?",(tid,)).fetchone()[0]
     sql(mem,"insert into jobs(kind,job_key,status,input_watermark,last_success_watermark,finished_at,retry_remaining) values('memory_stage1',?,'done',?,?,?,3)",tid,latest,latest,latest+2)

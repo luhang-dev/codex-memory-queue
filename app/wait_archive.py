@@ -184,7 +184,7 @@ def assess(home, section, tid, now, history, *, intake=False, desktop=None):
         raise ValueError("聊天标识无效")
     with closing(connect(home, (("m", "memories_v2_1"), ("g", "goals_1"), ("q", "queue_1")))) as db:
         row = db.execute("""
-            select t.updated_at, t.updated_at_ms, t.memory_mode, t.thread_source, t.source,
+            select t.updated_at, t.updated_at_ms, t.memory_mode, t.thread_source, t.source, t.history_mode,
                    t.attached_thread_parent_id, t.section_entered_at_ms, t.is_pinned,
                    t.rollout_path, length(trim(t.preview))>0 as visible,
                    case when t.history_mode='paginated' then t.name
@@ -283,9 +283,40 @@ def assess(home, section, tid, now, history, *, intake=False, desktop=None):
             if (not same_file and prior[0] == "done" and prior[1] == prior[2] == content_ms // 1000
                     and 0 < (last.get("finished") or 0) <= now):
                 discarded = max(discarded, last["finished"])
+        early = row["thread_source"] in ("user", None)
+        legacy = row["history_mode"] == "legacy"
+        # The native legacy name operation re-indexes the rollout. A source
+        # can go missing during that write. Never promote a known natural-only
+        # chat to early intake merely because its source is now absent.
+        if legacy and row["thread_source"] is None and last and (
+                last.get("early") is False or
+                ("early" not in last and last["action"] == "mark-review")):
+            early = False
         check = Check(key, ms, stamp, row["rollout_path"], name, stat_key,
                       row["finished_at"], proof, tuple(children), row["memory_mode"],
-                      row["thread_source"] in ("user", None), content_ms, discarded, owned)
+                      early, content_ms, discarded, owned)
+        # For legacy history the native rename reconciles memory_mode from
+        # disk, potentially undoing a SQLite-only exclusion. This guard covers
+        # adding, replacing, removing and recovering a marker alike.
+        if legacy and check.mode != "enabled":
+            if check.mode not in EXCLUDED:
+                return "需核查 · 旧格式聊天的记忆模式未知，保留原标题", None
+            if now * 1000 - content_ms < 90000:
+                return "最近又有更新，等待聊天稳定", None
+            if last and last["state"] == UNKNOWN:
+                return UNKNOWN, None
+            result = memory_result(row, check, mem, now, intake)
+            if isinstance(result, NeedsReview):
+                return "需核查 · " + result.reason, None
+            if result != READY:
+                return result, None
+            waiting = wait_reason(home, tid, check, desktop)
+            if waiting:
+                return waiting, None
+            return "可归档 · " + EXCLUDED[check.mode] + "。旧格式仅显示状态，保留原标题", None
+        if (legacy and last and last.get("mode") in EXCLUDED and same_file
+                and last["state"] in (STALE, UNKNOWN)):
+            return "需核查 · 旧格式聊天改名时记忆模式变化，暂停此条提取，请核对设置", None
         if last and last["state"] == UNKNOWN:
             return (RECOVER, check) if matches else (UNKNOWN, None)
         if last and same_file and not matches and last["state"] in (DONE, REVIEWED):
@@ -557,12 +588,13 @@ def try_mark(home, section, tid, history, log, server=Server, clock=time.time, g
             # Same owned title, fresh proof. No additional metadata mutation.
             append(log, history[before.key], DONE if status == READY else REVIEWED,
                    version=before.version, content_ms=before.content_ms, file=before.file,
-                   discarded=before.discarded, mode=before.mode,
+                   discarded=before.discarded, mode=before.mode, early=before.early,
                    finished=before.finished, proof=before.proof)
             return DONE if status == READY else REVIEWED
         # Distinct actions make pre-1.2 readers defer instead of stacking suffixes.
         receipt = dict(key=before.key, version=before.version, action=action, file=before.file,
                        content_ms=before.content_ms, discarded=before.discarded, mode=before.mode,
+                       early=before.early,
                        suffix=suffix, finished=before.finished, proof=before.proof,
                        target=digest(target), state=UNKNOWN)
         append(log, receipt, UNKNOWN)

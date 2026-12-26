@@ -156,6 +156,54 @@ class Queue(unittest.TestCase):
         self.assertEqual(self.rename(),w.DONE)
         self.assertEqual(self.read(),w.DONE)
 
+    def test_legacy_exclusion_is_status_only_even_when_a_suffix_would_change(self):
+        self.sql("update threads set history_mode='legacy',title=?,thread_source='user'",self.name)
+        for mode in ("disabled","polluted"):
+            self.sql("update threads set memory_mode=?",mode)
+            with patch.object(fast,"process") as send:
+                lines=w.run(self.home,self.section,self.home,execute=True,accelerate=True)
+                send.assert_not_called()
+            self.assertIn("可归档 · ",lines[0])
+            self.assertIn("不参加记忆",lines[0])
+            self.assertIn("保留原标题",self.rename())
+            self.assertFalse(self.calls)
+            self.assertFalse(self.log.exists())
+        self.job("running",output=False)
+        self.assertNotIn("可归档",self.rename())
+        self.job()
+        with patch.object(w,"wait_reason",return_value="写入中"):
+            self.assertEqual(self.rename(),"写入中")
+        self.sql("update threads set memory_mode='other'")
+        self.assertIn("需核查",self.rename())
+        self.assertFalse(self.calls)
+
+    def test_legacy_exclusion_blocks_clearing_an_old_marker(self):
+        self.job()
+        self.assertEqual(self.rename(),w.DONE)
+        self.sql("update threads set history_mode='legacy',title=name,memory_mode='polluted'")
+        self.assertIn("不参加记忆",self.rename())
+        self.assertEqual(len(self.calls),1)
+
+    def test_legacy_source_disappearing_cannot_promote_a_natural_chat(self):
+        self.now+=86400
+        self.assertEqual(self.rename(),w.REVIEWED)
+        self.sql("update threads set history_mode='legacy',title=name,thread_source=null")
+        state,check=w.assess(self.home,self.section,self.id,self.now,w.read_history(self.log),intake=True)
+        self.assertEqual(state,w.REVIEWED)
+        self.assertFalse(w.allow_request(state,check,self.home,self.id,None))
+
+    def test_earlier_legacy_rename_conflict_never_submits(self):
+        self.sql("update threads set memory_mode='polluted'")
+        self.assertEqual(self.rename(),w.DONE)
+        item=next(iter(w.read_history(self.log).values()))
+        w.append(self.log,item,w.STALE)
+        self.sql("update threads set history_mode='legacy',title=name,memory_mode='enabled',thread_source='user'")
+        with patch.object(fast,"process") as send:
+            lines=w.run(self.home,self.section,self.home,execute=True,accelerate=True)
+            send.assert_not_called()
+        self.assertIn("暂停此条提取",lines[0])
+        self.assertEqual(len(self.calls),1)
+
     def test_disabled_and_polluted_are_not_memory_success(self):
         for mode in ("disabled","polluted"):
             self.sql("update threads set memory_mode=?",mode)
@@ -344,7 +392,7 @@ class Queue(unittest.TestCase):
         p=dict(id=self.id,worker="w",entered=self.entered,version=self.ms,idle=43200,step="marked",
                integration="no-output",finished=self.t+3,output=False)
         active=dict(binding=prior,verified=self.now,tests=self.now-30,pilot=p)
-        cur=dict(version="1.2.0",previous="1.1.0",releases={"1.1.0":old,"1.2.0":"0"*64})
+        cur=dict(version="1.2.1",previous="1.1.0",releases={"1.1.0":old,"1.2.1":"0"*64})
         files={"bin/codex.exe":"1"*64,"bin/codex-app-server.exe":"2"*64}
         with patch.object(lc,"_state",return_value=cur),patch.object(lc,"_manifest",return_value=files) as manifests, \
                 patch.object(gate,"stamp",return_value=identity["cliStamp"]), \
@@ -361,6 +409,17 @@ class Queue(unittest.TestCase):
                 self.assertIsNone(check())
             w.append(self.log,rec,w.DONE)
             self.assertEqual(check()["worker"],"w")
+            mid="ca92bd261c6bc5cfee8fc08067a5aeecc2ab98b9f0cc9c605854fc49703e337d"
+            passed=check()
+            via=dict(binding=dict(prior,manifest=mid),tests=self.now,verified=self.now+1,prior_engine_trial=passed)
+            cur.update(previous="1.2.0",releases={**cur["releases"],"1.2.0":mid})
+            self.assertEqual(gate.same_engine_proof(self.home,via,binding),passed)
+            for change in (dict(id="other"),dict(finished=1),dict(manifest="other"),dict(integration="official-pass")):
+                bad=dict(via,prior_engine_trial=dict(passed,**change))
+                self.assertIsNone(gate.same_engine_proof(self.home,bad,binding))
+            self.assertIsNone(gate.same_engine_proof(self.home,dict(via,pilot=p),binding))
+            self.assertIsNone(gate.same_engine_proof(self.home,active,binding))
+            cur["previous"]="1.1.0"
             self.assertIsNone(gate.same_engine_proof(self.home,dict(active,pilot=dict(p,output=True)),binding))
             for key in ("section","home","manifest"):
                 self.assertIsNone(gate.same_engine_proof(self.home,active,dict(binding,**{key:"other"})))

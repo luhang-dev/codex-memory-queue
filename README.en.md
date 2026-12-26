@@ -19,15 +19,17 @@ This independent project uses your signed-in Codex account. Validation and extra
 - The installer can enable V2 memory generation and use for **ordinary chats too**. Review the proposed changes before accepting. Move any chats you want to exclude out of an existing **待归档** section first.
 - macOS, ARM64, custom service endpoints and multiple profiles are unsupported. Avoid running two queue helpers against the same Codex home.
 
-**Release status.** Version 1.0.1 is an internal test build with manual upgrades. Moving from 1.0.1 to the planned stable release **1.1.0** requires one last manual upgrade using `Upgrade.cmd` from the new package. The 1.1 development branch checks for signed updates every six hours on the `stable` channel by default, with `Updates.cmd` to opt into `beta` or disable automatic updates. Check the [release notes and available downloads](https://github.com/luhang-dev/codex-memory-queue/releases) for the features and verification status of the build you choose.
+**Windows x64 stable release 1.1.0** · [Download ZIP](https://github.com/luhang-dev/codex-memory-queue/releases/download/v1.1.0/CodexMemoryQueue-1.1.0-windows-x64.zip) · [Checksum](https://github.com/luhang-dev/codex-memory-queue/releases/download/v1.1.0/CodexMemoryQueue-1.1.0-windows-x64.zip.sha256)
+
+Moving from 1.0.x requires one manual upgrade using `Upgrade.cmd` from the new package. Choose `YES` for signed stable updates every six hours or `LOCAL` for manual updates.
 
 ## Set up the Windows package
 
 1. Finish one ordinary chat in Codex. Under **Assets** on the release page, download the Windows x64 ZIP and its matching `.sha256` file. The “Source code” archives lack the bundled runtime and engine.
-2. In PowerShell, calculate the hash of your ZIP. For example, for the test build run
+2. In PowerShell, calculate the hash of your ZIP. For version 1.1.0 run
 
    ```powershell
-   Get-FileHash .\CodexMemoryQueue-1.0.1-windows-x64.zip -Algorithm SHA256
+   Get-FileHash .\CodexMemoryQueue-1.1.0-windows-x64.zip -Algorithm SHA256
    ```
 
    Compare all digits with the checksum file. The custom engine is built independently and has no OpenAI signature. Stop if the source or checksum is in doubt. Keep Windows security protections enabled.
@@ -62,7 +64,7 @@ Move a chat out to withdraw it. A job already started may finish. The built-in A
 
 ## Updating from 1.1
 
-Choose **1** in `Updates.cmd` for stable releases, **2** to include beta builds, **3** to disable automatic checks or **4** for an immediate check and install. With automatic checks disabled, option 4 checks stable releases once. A signed update statement binds the repository, channel, version, Windows x64 filename, size and SHA-256. The client verifies it before running any downloaded code. While this repository remains private, anonymous checks cannot fetch release assets. Do not supply GitHub credentials. The first manual download still requires an independent check of its origin.
+Choose **1** in `Updates.cmd` for stable releases, **2** to include beta builds, **3** to disable automatic checks or **4** for an immediate check and install. With automatic checks disabled, option 4 checks stable releases once. A signed update statement binds the repository, channel, version, Windows x64 filename, size and SHA-256. The client verifies it before running any downloaded code. Do not supply GitHub credentials. The first manual download still requires an independent check of its origin.
 
 ## What runs and what stays on disk
 

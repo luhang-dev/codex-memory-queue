@@ -82,6 +82,17 @@ PINS = {
         "6725d1437fc6c77301f2ff0e7d52914cf4f9509213e1078dc77d9356dbe6eac5",
     "spdx/license-list-data/v3.26.0/text/MIT.txt":
         "6d7c9e9d7d12c8d3753bdb24417b84819ba4d6c2f025c37948113d86dc81eef9",
+    "microsoft/debug-adapter-protocol/331d48971b70b3e5c825760b43e389ca5671d347/License.txt":
+        "e55d617bc6a67d3d224ace6bc227f19067597ad7e2da809c340fd5b404565b52",
+}
+
+# Both exact source trees and the published archives declare MIT in Cargo.toml
+# without separate copyright lines. Preserve the author credits as supplied.
+MANIFEST_MIT = {
+    "debugserver-types-0.5.0": ("d444f163123af5b4fbce7375d1afead7e9b8a224",
+                               "2bf6834a70ed14e8e4e41882df27190bea150f1f6ecf461f1033f8739cd8af4a"),
+    "deno_core_icudata-0.78.0": ("9adfc1019ed4fce2e873c8bc7aebec09928010c8",
+                                "b963d2d79672b4c379e4511acccd27bb35b4c1b32a93f596d52ff14a064293bc"),
 }
 
 
@@ -249,6 +260,19 @@ def main():
                 f, url = upstream(cache, args.fetch, rev)
                 extra.add(collect(f, key + " " + url))
                 references[key] = url
+            elif key in MANIFEST_MIT:
+                if (rev, checksums.get((name, pkg["version"]))) != MANIFEST_MIT[key] or pkg["license"] != "MIT":
+                    raise ValueError("Recheck MIT declaration and archive for " + key)
+                f, url = upstream(cache, args.fetch, "v3.26.0")
+                grant = f.read_text("utf-8").split("Permission is hereby granted", 1)[1]
+                credits = ", ".join(a.split("<")[0].strip() for a in pkg["authors"])
+                ref = pkg["repository"].removesuffix(".git") + "/tree/" + rev
+                text = (f"{key} — MIT License\nAuthors as credited by the package: {credits}\n"
+                        f"Source declaration: {ref}/Cargo.toml\n"
+                        f"No separate copyright line in this release. MIT terms from {url}\n\n"
+                        "Permission is hereby granted" + grant)
+                extra.add(collect(f, key + " (manifest attribution and MIT terms)", text))
+                references[key] = ref
             elif "Apache-2.0" in (pkg["license"] or ""):
                 generic.append(key)
                 f = rust / "licenses/Apache-2.0.txt"
@@ -266,6 +290,9 @@ def main():
                     extra.add(collect(f, f"{key} (manifest authors: {authors}. MIT template only) {url}"))
         nested = {collect(f, f"{key}/{f.relative_to(base).as_posix()}")
                   for f in native_documents(base, name)}
+        if name == "debugserver-types":
+            f, url = upstream(cache, args.fetch, "331d48971b70b3e5c825760b43e389ca5671d347")
+            nested.add(collect(f, key + " generated protocol types, Microsoft Debug Adapter Protocol " + url))
         if name == "deno_core_icudata":
             icu = digest((base / "src/icudtl.dat").read_bytes())
             if icu != digest((v8 / "third_party/icu/common/icudtl.dat").read_bytes()):

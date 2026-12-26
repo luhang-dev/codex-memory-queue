@@ -25,7 +25,7 @@
 ```powershell
 python -B -X utf8 -m unittest discover -s tests -v
 python -I -B -X utf8 tools/notices.py --rs ..\build\codex-rs --out ..\notices --fetch
-python -I -B -X utf8 package.py --notices ..\notices --python ..\inputs\python-3.14.11-embed-amd64.zip --cli ..\inputs\codex-0.180.0-win32-x64.tgz --executor ..\inputs\codex-exec-server.exe --engine ..\inputs\codex-app-server.exe --dest ..\dist\CodexMemoryQueue-1.1.0-beta.1-windows-x64
+python -I -B -X utf8 package.py --notices ..\notices --python ..\inputs\python-3.14.11-embed-amd64.zip --cli ..\inputs\codex-0.180.0-win32-x64.tgz --executor ..\inputs\codex-exec-server.exe --engine ..\inputs\codex-app-server.exe --dest ..\dist\CodexMemoryQueue-1.1.0-windows-x64
 ```
 
 对照[依赖声明生成说明](docs/dependencies.md)，逐项复核 notices-report.json 的缺项、版本、嵌套依赖和来源。只有 THIRD_PARTY_NOTICES.txt 进入发行包。Python 的附加说明来自 docs/PYTHON_NOTICES.txt，随运行时版本一起复查。不得把未解决的分发问题当作已通过。

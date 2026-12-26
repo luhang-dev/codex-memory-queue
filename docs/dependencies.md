@@ -25,6 +25,6 @@ Get-FileHash ..\release-notices\THIRD_PARTY_NOTICES.txt -Algorithm SHA256
 
 1. 这次解析得到 1,134 个不同包。专用引擎图的 1,002 个包与保存的完整编译日志双向一致。只有 code-mode-host 图包含 `v8 152.2.0`。已收录该源码版本的 V8、ICU、libc++ 等声明。另核对 `deno_core_icudata 0.78.0` 内的 `icudtl.dat` 与该 V8 源码附带的同名数据相同。源码图无法确定官方 code-mode-host 实际包含的 V8 构建，需核官方版本的构建记录与随附声明。
 2. 对缺少独立许可文件的包，64 个按上游补取，见 `upstream_texts`。大部分修订来自 crate 的 `.cargo_vcs_info.json`。`difflib 0.4.0` 缺少该记录，另核对[上游修订](https://github.com/DimaKudosh/difflib/tree/f035fb8e656f27119e23eca9d5b996df14f3885e)的六个 Rust 文件与发行 crate 逐字节相同。另有 11 个按声明提供 Apache-2.0 标准正文，见 `standard_apache_text`。
-3. `missing_direct_text` 中的 [debugserver-types 0.5.0](https://github.com/Marwes/debugserver-types/tree/d444f163123af5b4fbce7375d1afead7e9b8a224) 与 [deno_core_icudata 0.78.0](https://github.com/denoland/deno_core_icudata/tree/9adfc1019ed4fce2e873c8bc7aebec09928010c8) 声明 MIT，未找到单独的许可文件。当前保留包清单作者和标明来源的 SPDX 通用模板，不能据此推定具体版权人。前者涉及专用引擎、CLI 和 exec-server，后者涉及 code-mode-host。发布前向对应上游核实完整声明，另核前者附带的调试协议定义及后者的 ICU 数据。取得已核的正文后按 `<补充目录>/<包名>-<版本>/LICENSE` 保存，生成时加 `--supplements <补充目录>`，保留原始来源与摘要。
+复核了 [debugserver-types 0.5.0](https://github.com/Marwes/debugserver-types/tree/d444f163123af5b4fbce7375d1afead7e9b8a224) 和 [deno_core_icudata 0.78.0](https://github.com/denoland/deno_core_icudata/tree/9adfc1019ed4fce2e873c8bc7aebec09928010c8) 对应提交的完整目录和校验通过的 crate。两份 Cargo.toml 明确标注 MIT，源码没有另列版权行。生成器核对提交与包摘要，注明原作者、上游来源并附上完整 MIT 授权与免责条文，不代填权利人和年份。另附 Microsoft Debug Adapter Protocol 的上游声明。ICU 数据与同版 V8 中的文件逐字节一致，随附其许可。其他缺失项必须独立核对。
 
 生成完成只表明清单已生成。维护者须复核缺项、原生组件、实际发行文件和适用条款。

@@ -51,6 +51,11 @@ def assemble(dest, engine, notices):
     shutil.copyfile(ROOT/'docs/PYTHON_NOTICES.txt',dest/'PYTHON_NOTICES.txt')
     notice=notices/'THIRD_PARTY_NOTICES.txt'
     report=json.loads((notices/'notices-report.json').read_text('utf8'))
+    if report['missing_direct_text']:
+        raise ValueError('Review missing third-party license texts')
+    comparison=report.get('log_comparison',{})
+    if comparison.get('log_only') or comparison.get('tree_only'):
+        raise ValueError('Dependency graph differs from the supplied build log')
     if not notice.stat().st_size or digest(notice).hexdigest()!=report['notices_sha256']:
         raise ValueError('Check third-party notices and generation report')
     shutil.copyfile(notice,dest/notice.name)

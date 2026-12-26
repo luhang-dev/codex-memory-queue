@@ -1,5 +1,6 @@
 """Launch one native Codex memory pass for a confirmed queue entry. No chat content here."""
 from contextlib import closing
+from pathlib import Path
 import json
 import os
 import subprocess
@@ -54,6 +55,18 @@ def cooldown(root):
                 key = (ev["id"], ev["version"])
                 limits.setdefault(key, []).append(ev["time"])
     return limits
+
+
+def rotation(root, candidates):
+    """Prefer least recently attempted eligible chats, including pre-submit errors."""
+    last = {}
+    journal = root / "intake.jsonl"
+    if journal.exists():
+        for line in journal.read_text("utf8").splitlines():
+            ev = json.loads(line)
+            if ev["result"] in ("trigger", "error"):
+                last[ev["id"], ev["version"]] = ev["time"]
+    return sorted(candidates, key=lambda row: (last.get(row[1][:2], row[1][2] / 1000), row[1][2]))
 
 
 def snapshot(home, tid, worker):
@@ -165,18 +178,23 @@ def process(home, section, root, candidates, lines, gate):
     gate.check()
     log = root / "receipt.jsonl"
     limits = cooldown(root)
-    for pos, request in candidates:
+    desktop = Path(gate.record["identity"]["directory"]) / "codex.exe"
+    for pos, request in rotation(root, candidates):
         tid, version = request[:2]
-        prev = limits.get((tid, version), [])
+        receipt = w.read_history(log).get(f"{tid}/{request[2]}", {})
+        original = (receipt.get("content_ms", version)
+                    if receipt.get("version") == version else version)
+        prev = sorted(t for key in {version, original} for t in limits.get((tid, key), []))
         if len(prev) >= 3 or (prev and time.time() - prev[-1] < 3600):
             lines[pos] = tid + "  加速已尝试，等待官方处理或重试"
             continue
 
         def verify():
-            if not all((root / marker).is_file() for marker in ("enabled", "fast-enabled")):
+            if w.paused(root) or not all((root / marker).is_file() for marker in ("enabled", "fast-enabled")):
                 return False
-            state, check = w.decision(home, section, tid, time.time(), w.read_history(log), intake=True)
-            return state == w.SUBMIT and request == check
+            state, check = w.assess(home, section, tid, time.time(), w.read_history(log),
+                                    intake=True, desktop=desktop)
+            return w.allow_request(state, check, home, tid, desktop) and request == check.request
 
         def finish():
             if not (root / "enabled").is_file():

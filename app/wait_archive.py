@@ -1,7 +1,7 @@
-"""Mark a verified V2 result using only official title metadata. The user archives."""
+"""Evaluate archive readiness separately from early V2 intake. Only the user archives."""
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import msvcrt
 import os
 import sqlite3
@@ -15,8 +15,16 @@ from local_server import HOME, Server
 
 SECTION = None  # Bound once by the worker after reading this installation.
 NAME = "待归档"
-SUFFIX = "（已提取）"
-READY = "官方已提取，待标记"
+OLD_SUFFIX = "（已提取）"
+SUFFIX = "（可归档）"
+REVIEW_SUFFIX = "（需核查）"
+MARKS = (OLD_SUFFIX, SUFFIX, REVIEW_SUFFIX)
+EXCLUDED = {"disabled": "该条关闭了记忆，不参加记忆处理",
+            "polluted": "官方因外部上下文保护将该条排除，不参加记忆处理"}
+NATURAL = "等待官方自然处理，不主动提取"
+READY = "已核实可归档，待标记"
+REVIEW = "等待标注需核查"
+REVIEWED = "已标注需核查"
 DONE = "已标记，等待手动归档"
 STALE = "有新内容，待撤销原标记"
 CLEARED = "已撤销旧标记，等待新版提取"
@@ -88,13 +96,85 @@ class Check:
     finished: int | None
     proof: tuple
     children: tuple
+    mode: str
+    early: bool
+    content_ms: int
+    discarded: int
+    owned: str | None
+    reason: str = ""
+    retry_early: bool = False
 
     @property
     def request(self):
         return self.key.split("/")[0], self.version, self.entered, self.path
 
 
-def decision(home, section, tid, now, history, *, intake=False):
+def decision(home, section, tid, now, history, *, intake=False, desktop=None):
+    status, check = assess(home, section, tid, now, history, intake=intake, desktop=desktop)
+    if status == SUBMIT:
+        return status, check.request
+    return status, check if status in (READY, REVIEW, STALE, RECOVER) else None
+
+
+@dataclass(frozen=True)
+class NeedsReview:
+    reason: str
+
+
+def memory_result(row, check, mem, now, intake):
+    """Classify memory evidence. Only the final branch may suggest an early request."""
+    status, water, success, output = check.proof
+    mode = check.mode
+    updated = check.content_ms // 1000
+    current = check.version // 1000
+    if status == "running":
+        if (row["lease_until"] or 0) > now:
+            return "官方提取中"
+        return NeedsReview("官方任务占用已过期，结果未确认")
+    if mode in EXCLUDED:
+        return READY
+    if mode != "enabled":
+        return NeedsReview("记忆模式未知，请检查此聊天的设置")
+    if any(v is not None and (not isinstance(v, int) or v < 0 or v > now)
+           for v in (water, success, output, check.finished)):
+        return NeedsReview("官方时间异常")
+    if status == "done" and water == success and water in (updated, current):
+        if output not in (None, water):
+            return NeedsReview("官方输出版本不一致")
+        if not check.finished or check.finished < water or check.finished <= check.discarded:
+            return NeedsReview("官方成功记录未覆盖当前内容")
+        return READY
+    if (success or 0) >= updated or (output or 0) >= updated:
+        return NeedsReview("官方记录不一致")
+    if now - updated > mem.get("max_rollout_age_days", 10) * 86400:
+        return NeedsReview("已超过官方回看期")
+    if status == "failed":
+        return "官方提取失败，等官方重试"
+    if (water or 0) >= updated:
+        if status == "error":
+            if (row["retry_remaining"] or 0) <= 0:
+                return NeedsReview("官方提取失败，重试已用完")
+            return "官方提取失败，等官方重试"
+        if (row["retry_at"] or 0) > now:
+            return "官方任务处于退避期，等待复查"
+        if (row["retry_remaining"] or 0) <= 0:
+            return NeedsReview("官方重试已用完")
+    if not check.early:
+        return NATURAL
+    if not intake:
+        if now - updated < mem.get("min_rollout_idle_hours", 6) * 3600:
+            return "等待聊天空闲"
+        return "等待官方处理最新内容"
+    return SUBMIT
+
+
+def overdue(check, now, mem):
+    # A late move or a follow-up restarts the wait. A metadata-only rename does not.
+    return now >= max(check.entered / 1000 + 24 * 3600,
+                      check.content_ms / 1000 + (mem.get("min_rollout_idle_hours", 6) + 12) * 3600)
+
+
+def assess(home, section, tid, now, history, *, intake=False, desktop=None):
     cfg = tomllib.loads((home / "config.toml").read_text(encoding="utf-8-sig"))
     mem = cfg.get("memories", {})
     if (cfg.get("features", {}).get("memories") is not True or mem.get("version") != "v2"
@@ -122,13 +202,16 @@ def decision(home, section, tid, now, history, *, intake=False):
             return "移入时间异常", None
         key = f"{tid}/{stamp}"
         last = history.get(key)
-        if last and last.get("action") not in ("add", "clear"):
+        if last and last.get("action") not in ("add", "clear", "mark-ready", "mark-review", "remove-mark"):
             return LEGACY, None
-        if (row["source"] not in ("vscode", "cli") or row["thread_source"] not in ("user", None)
-                or row["attached_thread_parent_id"] or row["is_pinned"] or not row["visible"]):
-            return "非普通本机主聊天或已置顶，保留", None
-        if row["memory_mode"] != "enabled":
-            return "本聊天未允许记忆提取，保留", None
+        if row["is_pinned"]:
+            return "已置顶，取消置顶后自动复查", None
+        if row["attached_thread_parent_id"] or row["thread_source"] == "subagent":
+            return "附属线程，请在对应主聊天核查，不单独处置", None
+        if row["source"] not in ("vscode", "cli") or not row["visible"]:
+            return "无法确认是本机独立聊天，需核查来源", None
+        if row["thread_source"] not in ("user", None, "agent_created_thread", "voice_chat", "chatgpt_handoff"):
+            return "暂不支持此类会话，需核查来源", None
         updated = row["updated_at"]
         if not row["updated_at_ms"] or row["updated_at_ms"] // 1000 != updated or updated > now:
             return "最后更新时间不一致，保留", None
@@ -167,61 +250,83 @@ def decision(home, section, tid, now, history, *, intake=False):
                     or (home / "archived_sessions" / child_path.name).exists()):
                 return "子线程文件需核实", None
             children.append((child["id"], child["updated_at_ms"]))
-        check = Check(key, row["updated_at_ms"], stamp, row["rollout_path"],
-                      (row["name"] or "").strip(), (stat.st_ino, stat.st_size, stat.st_mtime_ns),
-                      row["finished_at"], (row["status"], row["input_watermark"],
-                      row["last_success_watermark"], row["output_version"]), tuple(children))
-        # A title write can advance the millisecond cursor. Only a verified receipt
-        # for this entry and this exact file can explain the post-write cursor.
-        stable = now * 1000 - check.version >= 90000
-        owned = False
-        if last:
-            matches = last["target"] == digest(check.name)
-            same_file = tuple(last["file"]) == check.file
-            if last["state"] == UNKNOWN:
-                return (RECOVER, check) if matches else (UNKNOWN, None)
-            if last["state"] not in (DONE, STALE, CLEARED):
+        stat_key = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        name = (row["name"] or "").strip()
+        proof = (row["status"], row["input_watermark"], row["last_success_watermark"], row["output_version"])
+        ms = row["updated_at_ms"]
+        content_ms, discarded = ms, 0
+        owned = None
+        matches = last is not None and last.get("target") == digest(name)
+        same_file = last is not None and tuple(last.get("file", ())) == stat_key
+        if last and matches and last["state"] in (DONE, STALE, REVIEWED):
+            owned = last.get("suffix", OLD_SUFFIX)
+            if owned not in MARKS or not name.endswith(owned):
                 return UNKNOWN, None
-            if same_file and not matches and last["state"] == DONE:
-                return MANUAL, None
-            owned = last["state"] in (DONE, STALE) and matches
-            if owned and last["state"] == DONE and same_file and last["version"] == check.version:
-                return DONE, None
-        covered = (row["status"] == "done" and row["input_watermark"] == updated
-                   and row["last_success_watermark"] == updated and (row["finished_at"] or 0) >= updated)
-        # A later write within the same second cannot reuse a witnessed old result.
-        if last and (not same_file or last["state"] == CLEARED) and last["finished"] == check.finished:
-            covered = False
-        if owned and not covered:
-            if stable:
+        if last and last["state"] != UNKNOWN:
+            if last["state"] not in (DONE, STALE, CLEARED, REVIEWED):
+                return UNKNOWN, None
+            if matches and same_file and last["version"] == ms:
+                content_ms = last.get("content_ms", ms)
+                # The old add receipt recorded only the cursor *after* renaming.
+                if (last["action"] == "add" and last["state"] == DONE
+                        and tuple(last["proof"]) == proof and last["finished"] == row["finished_at"]
+                        and proof[1] is not None and ms == (proof[1] + 1) * 1000):
+                    content_ms = ms - 1
+                if not 0 < content_ms <= ms:
+                    return UNKNOWN, None
+            # A same-second content change cannot inherit the previous success.
+            # Never carry a bad timestamp or a failed result onto a newer watermark.
+            old_water = last.get("content_ms", last["version"]) // 1000
+            if old_water == content_ms // 1000:
+                discarded = last.get("discarded", 0)
+            prior = last["proof"]
+            if (not same_file and prior[0] == "done" and prior[1] == prior[2] == content_ms // 1000
+                    and 0 < (last.get("finished") or 0) <= now):
+                discarded = max(discarded, last["finished"])
+        check = Check(key, ms, stamp, row["rollout_path"], name, stat_key,
+                      row["finished_at"], proof, tuple(children), row["memory_mode"],
+                      row["thread_source"] in ("user", None), content_ms, discarded, owned)
+        if last and last["state"] == UNKNOWN:
+            return (RECOVER, check) if matches else (UNKNOWN, None)
+        if last and same_file and not matches and last["state"] in (DONE, REVIEWED):
+            return MANUAL, None
+        if now * 1000 - content_ms < 90000:
+            if owned:
                 return STALE, check
-            return "有新内容，等待聊天稳定后撤销标记", None
-        if row["status"] == "running" and (row["lease_until"] or 0) > now:
-            return "官方提取中", None
-        if row["status"] == "failed":
-            return "官方提取失败，等官方重试", None
-        if not covered:
-            if now - updated > mem.get("max_rollout_age_days", 10) * 86400:
-                return "已超过官方回看期，未取得最新成功记录，保留", None
-            if (row["last_success_watermark"] or 0) >= updated or (row["output_version"] or 0) >= updated:
-                return "官方记录不一致，暂停并保留", None
-            if (row["input_watermark"] or 0) >= updated:
-                if (row["retry_at"] or 0) > now or (row["retry_remaining"] or 0) <= 0:
-                    return "官方任务处于退避期或重试已用完，保留", None
-            if not intake:
-                if now - updated < mem.get("min_rollout_idle_hours", 6) * 3600:
-                    return "等待聊天空闲", None
-                return "等待官方处理最新内容", None
-            if not stable:
-                return "最近又有更新，等待聊天稳定", None
-            return SUBMIT, check.request
-        if row["output_version"] not in (None, updated):
-            return "官方输出版本不一致，保留", None
-        if not check.name:
-            return "未取得正式标题，保留，命名后复核", None
-        if not stable:
             return "最近又有更新，等待聊天稳定", None
-        return READY, check
+        outcome = memory_result(row, check, mem, now, intake)
+        # A title we cannot edit is not a reason to suppress otherwise eligible
+        # memory processing. Never interpret its text as official proof.
+        if outcome != SUBMIT:
+            if not name:
+                return "需核查，未取得正式标题，命名后复核", None
+            if not owned and name.endswith(MARKS):
+                return "需核查，保留已有后缀，无法确认来自助手", None
+        if outcome == READY:
+            if owned == SUFFIX and last["state"] == DONE and last["version"] == ms and same_file:
+                return DONE, check
+            return READY, check
+        if owned in (SUFFIX, OLD_SUFFIX):
+            return STALE, check
+        # A changed chat must not inherit the previous review or its deadline.
+        if owned == REVIEW_SUFFIX and not same_file:
+            return STALE, check
+        if outcome == "官方提取中":
+            return outcome, check
+        if isinstance(outcome, NeedsReview) or (overdue(check, now, mem) and name
+                                                and (owned or not name.endswith(MARKS))):
+            reason = outcome.reason if isinstance(outcome, NeedsReview) else "等待时间较长，仍未取得最新官方回执"
+            # A long quota wait must not strand a still-eligible ordinary chat.
+            # This flag is never set for agent-created or unsupported sources.
+            check = replace(check, reason=reason, retry_early=(outcome == SUBMIT))
+            return (REVIEWED if owned == REVIEW_SUFFIX else REVIEW), check
+        if owned == REVIEW_SUFFIX:
+            return STALE, check
+        if outcome == SUBMIT:
+            waiting = wait_reason(home, tid, check, desktop)
+            if waiting:
+                return waiting, None
+        return outcome, check
 
 
 def append(log, receipt, state, **changes):
@@ -337,7 +442,18 @@ def completed_turn(home, tid, before):
 
 
 def wait_reason(home, tid, before, desktop=None):
-    for ident in [tid] + [child for child, _ in before.children]:
+    # A recorder can be between writes. A known live turn also blocks a
+    # title change when Windows isn't currently reporting a file owner.
+    ids = [tid] + [child for child, _ in before.children]
+    if (home / "thread_history_1.sqlite").is_file():
+        with closing(connect(home, (("h", "thread_history_1"),))) as db:
+            for ident in ids:
+                row = db.execute("""select status from h.thread_turns where thread_id=?
+                    order by rollout_ordinal desc limit 1""", (ident,)).fetchone()
+                if row and row[0] not in ("completed", "failed", "interrupted", "cancelled"):
+                    who = "主聊天" if ident == tid else "子线程 " + ident
+                    return who + "仍在运行或状态未核清，按" + OPEN + "处理。"
+    for ident in ids:
         owners = writer_owners(home, ident)
         if owners == ():
             continue
@@ -366,21 +482,33 @@ def listed(client, tid, section, check):
 
 
 def confirm(client, home, section, tid, log, receipt, clock):
-    # An exception/timeout may follow a committed rename. Resolve by reading,
-    # never by replaying an ambiguous request. Never record the title itself.
+    # Never replay a request whose transport failed. Only a read-back can resolve it.
     def current():
         return decision(home, section, tid, clock(), {receipt["key"]: receipt})
     status, after = current()
     if status != RECOVER or not listed(client, tid, section, after) or current() != (status, after):
         return UNKNOWN
-    if receipt["action"] == "add" and (tuple(receipt["file"]) != after.file
-            or receipt["finished"] != after.finished or tuple(receipt["proof"]) != after.proof):
-        # The name did land, but new content preempted confirmation. Retain the
-        # original fingerprint so the next safe check can revoke just our suffix.
-        append(log, receipt, STALE)
-        return STALE
-    state = DONE if receipt["action"] == "add" else CLEARED
-    append(log, receipt, state, version=after.version, file=after.file)
+    if receipt["action"] in ("clear", "remove-mark"):
+        state = CLEARED
+    elif receipt["action"] == "mark-review":
+        state = REVIEWED
+    else:
+        state = DONE
+    # Legacy metadata writes can normalize the cursor to a whole second.
+    # The paginated store can also move the cursor forward by one millisecond.
+    before_ms = receipt["version"]
+    cursor_ok = after.version // 1000 == before_ms // 1000 or after.version == before_ms + 1
+    if (tuple(receipt["file"]) != after.file or not cursor_ok or
+            (state != CLEARED and (receipt["finished"] != after.finished
+             or tuple(receipt["proof"]) != after.proof
+             or receipt.get("mode", "enabled") != after.mode))):
+        # Contents or the official job moved during the write. Keep the old
+        # fingerprint. A title-only clear never establishes a new success.
+        state = CLEARED if state == CLEARED else STALE
+        append(log, receipt, state)
+        return state
+    append(log, receipt, state, version=after.version,
+           content_ms=min(receipt.get("content_ms", before_ms), after.version))
     return state
 
 
@@ -390,7 +518,7 @@ def try_mark(home, section, tid, history, log, server=Server, clock=time.time, g
     if gate:
         gate.check()
     status, before = decision(home, section, tid, clock(), history)
-    if status not in (READY, STALE, RECOVER):
+    if status not in (READY, REVIEW, STALE, RECOVER):
         return status
     if expected is not None and (status != READY or before.request != expected):
         return CANCEL
@@ -405,34 +533,47 @@ def try_mark(home, section, tid, history, log, server=Server, clock=time.time, g
             return CANCEL
         if status == RECOVER:
             return confirm(client, home, section, tid, log, history[before.key], clock)
+        base = before.name.removesuffix(before.owned) if before.owned else before.name
+        if not base or base.endswith(MARKS):
+            return MANUAL
         if status == STALE:
-            target = before.name.removesuffix(SUFFIX)
-            if not target or target == before.name:
+            if not before.owned:
                 return MANUAL
-            action = "clear"
+            action, suffix = "remove-mark", ""
+        elif status == REVIEW:
+            action, suffix = "mark-review", REVIEW_SUFFIX
         else:
-            if before.name.endswith(SUFFIX):
-                # User-supplied suffixes never establish ownership.
-                previous = history.get(before.key)
-                if previous and previous["state"] in (DONE, STALE) and previous["target"] == digest(before.name):
-                    if decision(home, section, tid, clock(), history) != (status, before):
-                        return CANCEL
-                    append(log, previous, DONE, version=before.version, file=before.file,
-                           finished=before.finished, proof=before.proof)
-                    return DONE
-                return "官方已提取，保留已有后缀"
-            target = before.name + SUFFIX
-            action = "add"
+            action, suffix = "mark-ready", SUFFIX
+        target = base + suffix
         if wait_reason(home, tid, before, desktop):
             return BUSY
         if decision(home, section, tid, clock(), history) != (status, before):
             return CANCEL
+        if gate:
+            gate.check()
+        if (home == HOME and (not (log.parent / "enabled").is_file() or paused(log.parent))):
+            return CANCEL
+        if target == before.name:
+            # Same owned title, fresh proof. No additional metadata mutation.
+            append(log, history[before.key], DONE if status == READY else REVIEWED,
+                   version=before.version, content_ms=before.content_ms, file=before.file,
+                   discarded=before.discarded, mode=before.mode,
+                   finished=before.finished, proof=before.proof)
+            return DONE if status == READY else REVIEWED
+        # Distinct actions make pre-1.2 readers defer instead of stacking suffixes.
         receipt = dict(key=before.key, version=before.version, action=action, file=before.file,
-                       finished=before.finished, proof=before.proof, target=digest(target), state=UNKNOWN)
+                       content_ms=before.content_ms, discarded=before.discarded, mode=before.mode,
+                       suffix=suffix, finished=before.finished, proof=before.proof,
+                       target=digest(target), state=UNKNOWN)
         append(log, receipt, UNKNOWN)
-        # name/set has no conditional-write parameter. Minimize the gap after fsync.
-        if ((home == HOME and not (log.parent / "enabled").is_file()) or
-                decision(home, section, tid, clock(), history) != (status, before)):
+        try:
+            safe = (not (home == HOME and (not (log.parent / "enabled").is_file() or paused(log.parent)))
+                    and decision(home, section, tid, clock(), history) == (status, before)
+                    and not wait_reason(home, tid, before, desktop))
+        except Exception:
+            append(log, receipt, CANCEL)
+            raise
+        if not safe:
             append(log, receipt, CANCEL)
             return CANCEL
         try:
@@ -443,6 +584,11 @@ def try_mark(home, section, tid, history, log, server=Server, clock=time.time, g
                 return BUSY
             return UNKNOWN
         return confirm(client, home, section, tid, log, receipt, clock)
+
+
+def paused(root):
+    path = root / "pause.json"
+    return path.exists() and json.loads(path.read_text(encoding="utf8")).get("paused")
 
 
 def read_history(log):
@@ -475,41 +621,76 @@ def publish(root, lines):
     os.replace(tmp, report)
 
 
+def explain(status, check):
+    if status == DONE and check:
+        return "可归档 · " + EXCLUDED.get(check.mode,
+            "官方已处理最新内容" if check.proof[3] is not None else "官方已处理最新内容，当前无单条输出")
+    if status in (REVIEW, REVIEWED) and check:
+        return "需核查 · " + check.reason + "。继续自动复核，不必重发"
+    return status
+
+
+def allow_request(status, check, home, tid, desktop):
+    if status == SUBMIT:
+        return True
+    return (status == REVIEWED and check.retry_early and check.early and check.mode == "enabled"
+            and not wait_reason(home, tid, check, desktop))
+
+
 def run(home, section, root, execute=False, accelerate=False, gate=None):
-    if execute and home==HOME and not gate:
+    if execute and home == HOME and not gate:
         raise RuntimeError("版本未核准")
     log = root / "receipt.jsonl"
     history = read_history(log)
-    lines = []
-    candidates = []
+    desktop = Path(gate.record["identity"]["directory"]) / "codex.exe" if gate else None
+    lines, candidates = [], []
     for tid in pending(home, section):
         try:
-            result, request = decision(home, section, tid, time.time(), history, intake=accelerate)
-            if result in (READY, STALE, RECOVER):
+            if execute and paused(root):
+                return lines
+            def inspect_item():
+                return assess(home, section, tid, time.time(), history,
+                              intake=accelerate, desktop=desktop)
+            result, check = inspect_item()
+            if result in (READY, REVIEW, STALE, RECOVER):
                 if execute:
                     result = try_mark(home, section, tid, history, log, gate=gate)
+                    if result in (CLEARED, DONE, REVIEWED):
+                        history = read_history(log)
+                        result, check = inspect_item()
                 else:
-                    desktop = None
-                    if gate:
-                        desktop = Path(gate.record["identity"]["directory"]) / "codex.exe"
-                    result = wait_reason(home, tid, request, desktop) or result
-                if execute and result == CLEARED:
-                    # Revoking our stale suffix must not cost a queue cycle. A rename can
-                    # change the version, so re-evaluate rather than reuse the old request.
-                    result, request = decision(home, section, tid, time.time(), read_history(log), intake=accelerate)
-            if execute and result == SUBMIT:
-                candidates.append((len(lines), request))
+                    result = wait_reason(home, tid, check, desktop) or result
+            if result == DONE and check:
+                result = wait_reason(home, tid, check, desktop) or result
+            if execute and accelerate and allow_request(result, check, home, tid, desktop):
+                candidates.append((len(lines), check.request))
+            result = explain(result, check)
         except Exception as exc:
             result = "核实失败，暂停此条 " + type(exc).__name__
         lines.append(f"{tid}  {result}")
-    if candidates:
+    if candidates and not paused(root):
         from fast_intake import process
         process(home, section, root, candidates, lines, gate)
     lines = lines or ["待归档分组当前为空。"]
     if execute:
-        records = [k.split("/")[0] + "  " + v["state"]
-                   for k, v in read_history(log).items() if v.get("action")]
-        if records:
-            lines += ["", "最近标题操作记录"] + records[-15:]
         publish(root, lines)
     return lines
+
+
+def display_report(home, section, text):
+    """Resolve titles only for an interactive status request. Never store them in the report."""
+    with closing(connect(home)) as db:
+        names = {r[0]: r[1] for r in db.execute("""
+            select id,case when history_mode='paginated' then name
+              when history_mode='legacy' and trim(title) != trim(preview) then title end
+            from threads where thread_section_id=? and archived=0""", (section,))}
+    lines = []
+    for line in text.splitlines():
+        if line == "最近标题操作记录":
+            break
+        tid, sep, info = line.partition("  ")
+        if sep and tid in names:
+            name = "".join(c if c.isprintable() else " " for c in (names[tid] or "")).strip()
+            line = f"{name or tid}  ·  {info}"
+        lines.append(line)
+    return "\n".join(lines)

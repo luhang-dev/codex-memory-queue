@@ -183,7 +183,8 @@ def test(base, long_form=True, desktop=CLI, *, held=False, history_reference=Non
     def fast():
         return w.decision(root,section,tid,time.time()+120,w.read_history(log),intake=True)
     assert "等待官方" in get(),get()
-    assert "回看期" in w.decision(root,section,tid,time.time()+864000,{})[0]
+    state, item = w.decision(root,section,tid,time.time()+864000,{})
+    assert state == w.REVIEW and "回看期" in item.reason
     new_t = int(time.time())-8*3600
     sql('state_5','update threads set updated_at=?,updated_at_ms=? where id=?',new_t,new_t*1000,tid)
     assert "空闲" in submit()
@@ -209,7 +210,7 @@ def test(base, long_form=True, desktop=CLI, *, held=False, history_reference=Non
     assert fast()[0]==w.READY
     assert '撤销' in w.decision(root,section,tid,time.time(),{})[0]
     sql('state_5',"update threads set memory_mode='disabled' where id=?",tid)
-    assert "未允许" in submit()
+    assert get()==w.READY and fast()[0]==w.READY
     sql('state_5',"update threads set memory_mode='enabled' where id=?",tid)
     move(None)
     assert submit()==w.CANCEL and not log.exists()
@@ -330,7 +331,8 @@ def test(base, long_form=True, desktop=CLI, *, held=False, history_reference=Non
     verify("人工重新命名")
     update(t+400)
     success(t+400)
-    assert "不一致" in submit()
+    status, review = fast()
+    assert status == w.REVIEW and "不一致" in review.reason
     sql(mem,"delete from stage1_outputs")
     rename("用户自己加的"+w.SUFFIX)
     assert "已有后缀" in submit()
@@ -359,6 +361,28 @@ def test(base, long_form=True, desktop=CLI, *, held=False, history_reference=Non
     assert submit(Rejected)==submit()==w.UNKNOWN
     verify("新版手改")
     assert calls.count("thread/name/set")==5
+    # New entry, no previous official result. Never trigger for an agent-created root.
+    from contextlib import closing
+    previous_entry = next(reversed(w.read_history(log)))
+    move(None)
+    time.sleep(0.01)
+    move(section)
+    sql("state_5","update threads set thread_source='agent_created_thread' where id=?",tid)
+    sql(mem,"delete from jobs where job_key=?",tid)
+    assert fast()[0]==w.NATURAL,fast()[0]
+    assert submit()==w.NATURAL
+    later = time.time()+48*3600
+    review = w.try_mark(root,section,tid,w.read_history(log),log,server=Trace,clock=lambda:later)
+    assert review==w.REVIEWED,review
+    assert next(reversed(w.read_history(log)))!=previous_entry
+    verify("新版手改"+w.REVIEW_SUFFIX)
+    with closing(w.connect(root)) as db:
+        latest=db.execute("select updated_at from threads where id=?",(tid,)).fetchone()[0]
+    sql(mem,"insert into jobs(kind,job_key,status,input_watermark,last_success_watermark,finished_at,retry_remaining) values('memory_stage1',?,'done',?,?,?,3)",tid,latest,latest,latest+2)
+    assert submit()==w.DONE
+    verify("新版手改"+w.SUFFIX)
+    assert calls.count("thread/name/set")==7
+    print("PASS agent-created root waits, review resolves to verified ready")
     assert original not in log.read_text("utf8")
     assert contract(root)==initial, "共享库结构被另一端改写"
     assert not (root/"archived_sessions"/file.name).exists()

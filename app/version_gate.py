@@ -243,6 +243,61 @@ def probe_workspace(data):
         _discard(ticket)
 
 
+def same_engine_proof(data, active, binding):
+    """Carry forward the real engine trial only for a verified 1.1.0 -> 1.2.0 upgrade.
+
+    Still run signature/version checks and isolate the new title/queue code. A copied
+    identifier, an old success alone or a different installation doesn't qualify.
+    """
+    import lifecycle as lc
+    import validate_upgrade as trial
+    from wait_archive import read_history, digest, DONE
+    old_manifest = "4a69bee7f62ed4eb6276789257cb623813e04ab4eec65751652ca496fe5664a4"
+    state = lc._state(data.parent / "current.json")
+    if (not state or state["version"] != "1.2.0" or state["previous"] != "1.1.0"
+            or state["releases"].get("1.1.0") != old_manifest
+            or state["releases"].get("1.2.0") != binding["manifest"]):
+        return None
+    old = active.get("binding", {})
+    if (not active.get("verified") or not active.get("tests")
+            or old.get("manifest") != old_manifest or old.get("section") != binding["section"]
+            or old.get("home") != binding["home"]):
+        return None
+    ident = old.get("identity", {})
+    if any(ident.get(k) != binding["identity"][k] for k in ("package", "directory", "appStamp")):
+        return None
+    p = active.get("pilot") or {}
+    if (p.get("step") != "marked" or type(p.get("output")) is not bool
+            or p.get("integration") != ("official-pass" if p["output"] else "no-output")
+            or p.get("idle") != memory_settings()[0].get("min_rollout_idle_hours", 6)*3600):
+        return None
+    prev = data.parent / "releases" / "1.1.0"
+    prev_files = lc._manifest(prev, old_manifest)
+    now_files = lc._manifest(BUNDLE, binding["manifest"])
+    def engine_files(files):
+        return {n: v for n, v in files.items() if n.startswith(("bin/", "runtime/"))
+                or n in ("app/local_server.py", "app/validate_upgrade.py")}
+    if engine_files(prev_files) != engine_files(now_files):
+        return None
+    # The old status is only useful together with the target-bound official job
+    # and the verified title operation. The user may already have archived it.
+    if stamp(prev/"bin/codex.exe") != ident.get("cliStamp"):
+        return None
+    if trial.proof(p) != (p["finished"], p["output"]):
+        return None
+    rec = read_history(data/"receipt.jsonl").get(f"{p['id']}/{p['entered']}", {})
+    sec = p["version"] // 1000
+    if (rec.get("state") != DONE or rec.get("action") != "add"
+            or rec.get("target") != digest("待归档版本兼容性测试（已提取）")
+            or rec.get("finished") != p["finished"]
+            or rec.get("proof") != ["done", sec, sec, sec if p["output"] else None]
+            or (rec.get("version", -1) // 1000 != sec and rec.get("version") != p["version"]+1)):
+        return None
+    return dict(version="1.1.0", manifest=old_manifest, verified=active["verified"],
+                worker=p["worker"], id=p["id"], finished=p["finished"],
+                integration=p["integration"])
+
+
 def maintain(data, section, manifest):
     import validate_upgrade as trial
     from wait_archive import publish
@@ -290,7 +345,19 @@ def maintain(data, section, manifest):
             save()
         if not item.get("verified"):
             item["stage"]="验证提前提取"
-            result=trial.pilot(data,item,gate,save)
+            prior=None
+            if not item.get("pilot"):
+                try:
+                    prior=same_engine_proof(data,active,binding)
+                except (ValueError, KeyError, FileNotFoundError):
+                    # Missing historical evidence requires the normal fresh trial.
+                    prior=None
+            if prior:
+                gate.check()
+                item["prior_engine_trial"]=prior
+                result=None
+            else:
+                result=trial.pilot(data,item,gate,save)
             if result:
                 waiting=item.get("quota_wait")
                 clear_wait(item)

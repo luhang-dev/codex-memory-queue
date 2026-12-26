@@ -77,9 +77,9 @@ def configure(data):
         v.require(len(matches)<2,"有多个同名分组，请保留一个名为待归档的分组后再安装。")
         print("Codex 数据目录",HOME)
         print("将绑定现有待归档分组。" if matches else "将创建待归档分组。")
-        print("组内已有和新移入的合格聊天会交给 Codex 提前提取记忆。")
+        print("助手核对组内聊天能否归档。合格的用户主聊天可提前处理，AI 创建的独立聊天只等官方自然处理。")
         print("验证和提取消耗账号额度。原版记忆服务仍按自身规则处理其他聊天。")
-        print("通过后只加标题后缀，不自动归档。卸载会保留分组、记忆、设置和本地回执。")
+        print("只标「可归档」或「需核查」，由你手动归档。卸载保留分组、记忆、设置和本地回执。")
         if changes:
             print("将通过 Codex 设置以下用户级选项，作用于此账号在本机的普通聊天。")
             for change in changes:
@@ -201,7 +201,14 @@ def main():
         if report.exists():
             import time
             print("上次状态变更",time.strftime("%Y-%m-%d %H:%M:%S",time.localtime(report.stat().st_mtime)))
-        print(report.read_text("utf-8-sig") if report.is_file() else "等待首次检查。")
+        text=report.read_text("utf-8-sig") if report.is_file() else "等待首次检查。"
+        try:
+            cfg=lifecycle._read(report.parent/"settings.json")
+            if cfg and cfg["home"]==str(HOME):
+                text=w.display_report(HOME,cfg["section"],text)
+        except (KeyError, OSError, ValueError, w.sqlite3.Error):
+            pass  # Keep the ID-only status available when the database is busy.
+        print(text)
         if any(report.parent.glob("cleanup-*.json")):
             print("有隔离测试目录尚未清理，后续检查会单独重试。")
     return 0

@@ -96,8 +96,8 @@ class Queue(unittest.TestCase):
 
             def call(self,method,params):
                 if method=="thread/list":
-                    ms=case.sql("select updated_at_ms from threads")[0][0]
-                    return {"data":[dict(id=case.id,name=case.title(),updatedAt=ms//1000,
+                    ms,preview=case.sql("select updated_at_ms,preview from threads")[0]
+                    return {"data":[dict(id=case.id,name=case.title(),preview=preview,updatedAt=ms//1000,
                         sectionEnteredAt=case.entered//1000, section=dict(id=case.section,name=w.NAME),
                         status=dict(type="idle"))]}
                 case.assertEqual(method,"thread/name/set")
@@ -117,10 +117,14 @@ class Queue(unittest.TestCase):
         self.assertFalse(self.log.exists())
         self.assertEqual(self.title(),self.name)
 
-    def test_natural_review_stays_open_then_changes_directly_to_ready(self):
+    def test_no_review_at_24_hours_unless_there_is_a_real_anomaly(self):
         self.now=self.entered//1000+86400-1
         self.assertEqual(self.read(),w.NATURAL)
         self.now+=1
+        self.assertEqual(self.read(),w.NATURAL)
+        self.assertFalse(self.log.exists())
+        self.job('error',output=False)
+        self.sql("update jobs set retry_remaining=0",db="memories_v2_1")
         self.assertEqual(self.read(),w.REVIEW)
         self.assertEqual(self.rename(),w.REVIEWED)
         self.assertEqual(self.title(),self.name+w.REVIEW_SUFFIX)
@@ -136,8 +140,210 @@ class Queue(unittest.TestCase):
         self.sql("update threads set updated_at=?, updated_at_ms=?",self.now-600,(self.now-600)*1000)
         self.assertEqual(self.read(),w.NATURAL)
 
+    def test_age_out_has_millisecond_boundary_and_no_phantom_success(self):
+        self.sql("update threads set updated_at_ms=updated_at_ms+850")
+        self.now=self.t+10*86400+0.850
+        self.assertEqual(self.rename(),w.NATURAL)
+        self.now+=0.002
+        self.assertEqual(self.rename(),w.DONE)
+        for i in range(2):
+            state,ck=w.assess(self.home,self.section,self.id,self.now,w.read_history(self.log),intake=True)
+            self.assertEqual(state,w.DONE)
+            self.assertIn("未提取",w.explain(state,ck))
+            self.assertNotIn("官方已处理",w.explain(state,ck))
+            self.assertFalse(w.allow_request(state,ck,self.home,self.id,None))
+            self.assertIsNone(ck.finished)
+            self.assertEqual(self.rename(),w.DONE)
+        self.assertEqual(len(self.calls),1)
+        self.assertFalse(self.sql("select * from jobs",db="memories_v2_1"))
+        receipt=next(iter(w.read_history(self.log).values()))
+        self.assertTrue(receipt["expired"])
+        self.assertIsNone(receipt["finished"])
+        self.assertEqual(receipt["proof"],[None]*4)
+        self.job()
+        self.assertEqual(self.rename(),w.DONE)
+        self.assertEqual(len(self.calls),1)
+        self.assertFalse(next(iter(w.read_history(self.log).values()))["expired"])
+        state,ck=w.assess(self.home,self.section,self.id,self.now,w.read_history(self.log),intake=True)
+        self.assertIn("官方已处理",w.explain(state,ck))
+        self.assertFalse(ck.expired)
+        self.sql("delete from jobs",db="memories_v2_1")
+        self.sql("delete from stage1_outputs",db="memories_v2_1")
+        self.assertEqual(self.rename(),w.CLEARED)
+        self.assertEqual(self.rename(),w.REVIEWED)
+
+    def test_configured_window_uses_content_age_and_rechecks_after_followup(self):
+        with (self.home/"config.toml").open("a") as f:
+            f.write("max_rollout_age_days = 3\n")
+        self.now=self.t+3*86400+1
+        self.assertEqual(self.rename(),w.DONE)
+        later=self.now-90
+        self.file.write_bytes(b"additional user message")
+        os.utime(self.file,(later,later))
+        self.sql("update threads set updated_at=?,updated_at_ms=?",later,later*1000)
+        self.assertEqual(self.rename(),w.CLEARED)
+        self.assertEqual(self.title(),self.name)
+        self.assertEqual(self.read(),w.NATURAL)
+
+    def test_age_out_never_applies_to_other_or_unknown_sources(self):
+        self.now+=12*86400
+        for source in ("user",None,"voice_chat","chatgpt_handoff","subagent","unknown"):
+            self.sql("update threads set thread_source=?",source)
+            self.assertNotIn(self.read(),(w.SUBMIT,w.READY,w.DONE))
+        self.assertFalse(self.calls)
+
+    def test_expired_ai_still_checks_writers_turns_and_competing_jobs(self):
+        self.now+=12*86400
+        with patch.object(w,"writer_owners",return_value=None):
+            self.assertIn(w.OPEN,self.rename())
+        self.sql("insert into queued_items values(?)",self.id,db="queue_1")
+        self.assertIn("排队",self.rename())
+        self.sql("delete from queued_items",db="queue_1")
+        for state in ("running","failed","error","pending","unrecognized"):
+            self.job(state,output=False)
+            self.assertNotIn(self.read(),(w.DONE,w.READY,w.SUBMIT))
+        self.job(version=self.t-10)
+        self.sql("update jobs set lease_until=null",db="memories_v2_1")
+        self.assertEqual(self.read(),w.READY)
+        self.sql("update stage1_outputs set source_updated_at=source_updated_at-1",db="memories_v2_1")
+        self.assertNotIn(self.read(),(w.DONE,w.READY,w.SUBMIT))
+        self.assertFalse(self.calls)
+
+    def test_deleted_proof_cannot_be_reinterpreted_as_normal_expiry(self):
+        self.job()
+        self.assertEqual(self.rename(),w.DONE)
+        self.sql("delete from jobs",db="memories_v2_1")
+        self.sql("delete from stage1_outputs",db="memories_v2_1")
+        self.now+=12*86400
+        self.assertEqual(self.rename(),w.CLEARED)
+        self.assertEqual(self.rename(),w.REVIEWED)
+        self.assertEqual(self.rename(),w.REVIEWED)
+        self.assertEqual(self.title(),self.name+w.REVIEW_SUFFIX)
+
+    def test_full_unnamed_preview_is_preserved_and_not_logged(self):
+        preview=" 词语与案例 / 第二次整理 · 数据 🌿"*16
+        preview=preview.strip()
+        self.sql("update threads set name=null, preview=?,memory_mode='disabled'",preview)
+        self.assertIn(preview,w.display_report(self.home,self.section,self.id+"  等待"))
+        self.assertEqual(self.rename(),w.DONE)
+        self.assertEqual(self.title(),preview+w.SUFFIX)
+        self.assertEqual(self.rename(),w.DONE)
+        self.assertEqual(len(self.calls),1)
+        self.assertNotIn(preview,self.log.read_text("utf8"))
+        self.assertEqual(self.sql("select preview,memory_mode from threads")[0],(preview,"disabled"))
+        self.assertTrue(next(iter(w.read_history(self.log).values()))["from_preview"])
+
+    def test_external_retitle_or_marker_removal(self):
+        self.job()
+        self.assertEqual(self.rename(),w.DONE)
+        self.sql("update threads set name='新标题'")
+        self.assertEqual(self.rename(),w.DONE)
+        self.assertEqual(self.title(),"新标题"+w.SUFFIX)
+        self.sql("update threads set name='新标题'")
+        self.assertEqual(self.rename(),w.MANUAL)
+        self.assertEqual(self.title(),"新标题")
+        self.assertIn("可归档",w.run(self.home,self.section,self.home)[0])
+        self.assertEqual(len(self.calls),2)
+
+    def test_external_retitle_between_checks_cancels_stale_write(self):
+        self.sql("update threads set name=null, memory_mode='disabled'")
+        client=self.server(self.home)
+        orig=client.call
+        def competing(method,params):
+            result=orig(method,params)
+            if method=="thread/list":
+                self.sql("update threads set name='另一个命名器完成了'")
+            return result
+        client.call=competing
+        with patch.object(self,"server",return_value=client):
+            self.assertEqual(self.rename(),w.CANCEL)
+        self.assertFalse(self.calls)
+        self.assertEqual(self.rename(),w.DONE)
+        self.assertEqual(self.title(),"另一个命名器完成了"+w.SUFFIX)
+
+    def test_external_retitle_during_last_writer_check_is_not_overwritten(self):
+        self.job()
+        def change(*args):
+            if self.log.exists():
+                self.sql("update threads set name='最后一次查询时的新名字'")
+            return None
+        with patch.object(w,"wait_reason",side_effect=change):
+            self.assertEqual(self.rename(),w.CANCEL)
+        self.assertFalse(self.calls)
+        self.assertEqual(self.title(),"最后一次查询时的新名字")
+        self.assertEqual(self.rename(),w.DONE)
+        self.assertEqual(self.title(),"最后一次查询时的新名字"+w.SUFFIX)
+
+    def test_manual_removal_during_revocation_does_not_report_a_lost_proof(self):
+        self.job(output=False)
+        self.assertEqual(self.rename(),w.DONE)
+        self.sql("delete from jobs",db="memories_v2_1")
+        original=w.try_mark
+        def remove(*args,**kwargs):
+            self.sql("update threads set name=?",self.name)
+            return original(*args,**kwargs)
+        with patch.object(w,"try_mark",side_effect=remove):
+            lines=w.run(self.home,self.section,self.home,execute=True,accelerate=True)
+        self.assertNotIn("可归档",lines[0])
+        self.assertNotIn("已处理",lines[0])
+        self.assertEqual(self.title(),self.name)
+
+    def test_legacy_rename_loses_agent_source_does_not_confirm_expiry(self):
+        t=self.t-11*86400
+        os.utime(self.file,(t,t))
+        self.sql("update threads set history_mode='legacy',title=name,updated_at=?,updated_at_ms=?",t,t*1000)
+        client=self.server(self.home)
+        call=client.call
+        def indexed(method,params):
+            result=call(method,params)
+            if method=="thread/name/set":
+                self.sql("update threads set title=name,thread_source=null")
+            return result
+        client.call=indexed
+        original=w.try_mark
+        def issue(*args,**kwargs):
+            return original(*args,**kwargs,server=lambda home:client)
+        with patch.object(w,"try_mark",side_effect=issue), patch.object(fast,"process") as send:
+            lines=w.run(self.home,self.section,self.home,execute=True,accelerate=True)
+            send.assert_not_called()
+        self.assertNotIn("可归档",lines[0])
+        self.assertEqual(self.title(),self.name)
+        self.assertNotIn(w.DONE,[json.loads(x)["state"] for x in self.log.read_bytes().splitlines()])
+        self.assertEqual(len(self.calls),2)
+
+    def test_compressed_child_identity_projection_and_activity(self):
+        try:
+            from compression import zstd
+        except ImportError:
+            self.skipTest("requires packaged Python 3.14")
+        self.job()
+        cid=str(uuid.uuid4())
+        plain=self.file.with_name(cid+".jsonl")
+        physical=Path(str(plain)+".zst")
+        body=(json.dumps(dict(type="session_meta",payload=dict(id=cid)))+"\n").encode()+b"x"*256
+        physical.write_bytes(zstd.compress(body))
+        self.sql("""insert into threads values(?,?,?,'enabled','subagent','vscode',
+                 null,null,0,?,'test','paginated','child','',0,null)""",cid,self.t,self.ms,str(plain))
+        self.sql("insert into thread_spawn_edges values(?,?)",self.id,cid)
+        history="thread_history_1"
+        self.sql("create table thread_turns(thread_id,status,rollout_ordinal,rollout_end_byte_offset)",db=history)
+        self.sql("create table thread_history_projection_state(thread_id,next_rollout_byte_offset)",db=history)
+        self.sql("insert into thread_turns values(?,'completed',0,?)",cid,len(body),db=history)
+        self.sql("insert into thread_history_projection_state values(?,?)",cid,len(body)-1,db=history)
+        self.assertIn("子线程文件",self.rename())
+        self.sql("update thread_history_projection_state set next_rollout_byte_offset=?",len(body),db=history)
+        self.sql("update thread_turns set status='inProgress'",db=history)
+        self.assertIn("仍在运行",self.rename())
+        self.sql("update thread_turns set status='completed'",db=history)
+        self.assertEqual(self.rename(),w.DONE)
+        self.assertFalse(plain.exists())
+        self.assertEqual(zstd.decompress(physical.read_bytes()),body)
+        physical.write_bytes(physical.read_bytes()[:-1])
+        self.assertIn("子线程文件",self.rename())
+
     def test_review_does_not_override_the_original_intake_policy(self):
         self.now+=86400
+        self.sql("update threads set thread_source='voice_chat'")
         self.assertEqual(self.rename(),w.REVIEWED)
         def allowed():
             state,check=w.assess(self.home,self.section,self.id,self.now,w.read_history(self.log),intake=True)
@@ -186,6 +392,7 @@ class Queue(unittest.TestCase):
 
     def test_legacy_source_disappearing_cannot_promote_a_natural_chat(self):
         self.now+=86400
+        self.sql("update threads set thread_source='voice_chat'")
         self.assertEqual(self.rename(),w.REVIEWED)
         self.sql("update threads set history_mode='legacy',title=name,thread_source=null")
         state,check=w.assess(self.home,self.section,self.id,self.now,w.read_history(self.log),intake=True)
@@ -261,6 +468,8 @@ class Queue(unittest.TestCase):
 
     def test_review_loss_of_reply_does_not_repeat(self):
         self.now+=86400
+        self.job('error',output=False)
+        self.sql("update jobs set retry_remaining=0",db="memories_v2_1")
         self.lost=True
         self.assertEqual(self.rename(),w.UNKNOWN)
         self.assertEqual(self.rename(),w.REVIEWED)
@@ -332,8 +541,8 @@ class Queue(unittest.TestCase):
         self.sql("update threads set name=null,thread_source='user'")
         self.assertEqual(self.read(),w.SUBMIT)
         self.job()
-        self.assertIn("未取得正式标题",self.rename())
-        self.assertFalse(self.calls)
+        self.assertEqual(self.rename(),w.DONE)
+        self.assertEqual(self.title(),"test"+w.SUFFIX)
 
     def test_gone_or_contradictory_success_revokes(self):
         for case in ("running","error","failed","gone","mismatch"):
@@ -392,7 +601,7 @@ class Queue(unittest.TestCase):
         p=dict(id=self.id,worker="w",entered=self.entered,version=self.ms,idle=43200,step="marked",
                integration="no-output",finished=self.t+3,output=False)
         active=dict(binding=prior,verified=self.now,tests=self.now-30,pilot=p)
-        cur=dict(version="1.2.1",previous="1.1.0",releases={"1.1.0":old,"1.2.1":"0"*64})
+        cur=dict(version="1.2.2",previous="1.1.0",releases={"1.1.0":old,"1.2.2":"0"*64})
         files={"bin/codex.exe":"1"*64,"bin/codex-app-server.exe":"2"*64}
         with patch.object(lc,"_state",return_value=cur),patch.object(lc,"_manifest",return_value=files) as manifests, \
                 patch.object(gate,"stamp",return_value=identity["cliStamp"]), \
@@ -430,3 +639,59 @@ class Queue(unittest.TestCase):
             proof.return_value=(p["finished"],False)
             manifests.side_effect=[files,dict(files,**{"bin/codex-app-server.exe":"3"*64})]
             self.assertIsNone(check())
+
+        # Use the actual read-only proof query for a synthetic archived pilot.
+        latest="67fd4a187a63ba065f1842cf28cb97a950197523ed172f3ad75cb1f0cd5edbbd"
+        cur["releases"]["1.2.1"]=latest
+        self.sql("update threads set archived=1,thread_section_id=null")
+        db="memories_v2_1"
+        self.job(output=True,ended=p["finished"])
+        self.sql("alter table jobs add column worker_id",db=db)
+        self.sql("alter table jobs add column started_at",db=db)
+        self.sql("update jobs set worker_id=?,started_at=?",p["worker"],self.t+1,db=db)
+        direct=dict(p,output=True,integration="official-pass",version=self.ms+999)
+        ready=dict(rec,action="mark-ready",target=w.digest("待归档版本兼容性测试（可归档）"),
+                   proof=["done",self.t,self.t,self.t],content_ms=self.ms+999,version=self.ms+1000)
+        w.append(self.log,ready,w.DONE)
+        with patch.object(lc,"_state",return_value=cur),patch.object(lc,"_manifest",return_value=files) as manifests, \
+                patch.object(gate,"stamp",return_value=identity["cliStamp"]), \
+                patch.object(gate,"memory_settings",return_value=({"min_rollout_idle_hours":12},)), \
+                patch.object(trial,"HOME",self.home):
+            def evaluate(previous, **evidence):
+                cur["previous"]=previous
+                source=dict(prior,manifest=cur["releases"].get(previous))
+                status=dict(binding=source,tests=self.now,verified=self.now+2,**evidence)
+                return gate.same_engine_proof(self.home,status,binding)
+            self.assertIsNone(evaluate(None,pilot=direct))
+            mid_trial=evaluate("1.2.0",pilot=direct)
+            self.assertEqual(mid_trial["version"],"1.2.0")
+            latest_trial=evaluate("1.2.1",pilot=direct)
+            self.assertEqual(latest_trial["version"],"1.2.1")
+            inherit=lambda ev:evaluate("1.2.1",prior_engine_trial=ev)
+            self.assertEqual(inherit(mid_trial),mid_trial)
+            self.assertIsNone(inherit(latest_trial))
+            self.assertIsNone(inherit(dict(mid_trial,integration="no-output")))
+            self.assertIsNone(inherit(dict(mid_trial,verified=self.now+3)))
+            self.assertIsNone(evaluate("1.2.1",pilot=direct,prior_engine_trial=mid_trial))
+            with patch.dict(cur["releases"],{"1.2.1":"9"*64}):
+                self.assertIsNone(evaluate("1.2.1",pilot=direct))
+            manifests.side_effect=[files,files,dict(files,**{"bin/codex.exe":"9"*64})]
+            self.assertIsNone(inherit(mid_trial))
+            manifests.side_effect=None
+            self.sql("update jobs set status='error'",db=db)
+            with self.assertRaises(ValueError):
+                inherit(mid_trial)
+            self.sql("update jobs set status='done'",db=db)
+            self.assertIsNone(inherit(passed))  # A later marker alone is not a 1.1.0 pilot.
+            self.sql("delete from stage1_outputs",db=db)
+            w.append(self.log,rec,w.DONE)
+            self.assertEqual(inherit(passed),passed)
+            original=dict(rec,file=[1,42,73])
+            migrated=dict(original,action="mark-ready",target=ready["target"],content_ms=self.ms)
+            for changed in ({"file":[2,42,73]},{}):
+                w.append(self.log,original,w.DONE)
+                w.append(self.log,migrated,w.UNKNOWN)
+                w.append(self.log,dict(migrated,version=self.ms+1,**changed),w.DONE)
+                self.assertEqual(inherit(passed),None if changed else passed)
+            w.append(self.log,dict(rec,key=f"{self.id}/{self.entered+1}"),w.DONE)
+            self.assertIsNone(inherit(passed))

@@ -12,7 +12,7 @@ PYTHON_SHA = '52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964'
 NPM_SHA = 'd2lvL89PG2IqUOoF66EeGOUP9swhXcXDrjcEUqf0oEwa6jUWbGGpi6pnZWugr4UsqsHNcPgMlA5JnHINRH6g0Q=='
 EXEC_SHA = '967a30b8c39b06985e5b2526dc14f6b2f4c53570bfb7f2cda7e100798ff74734'
 ROOT = Path(__file__).resolve().parent
-APP = ('main', 'lifecycle', 'wait_archive', 'version_gate', 'validate_upgrade',
+APP = ('main', 'lifecycle', 'wait_archive', 'rollout_files', 'version_gate', 'validate_upgrade',
        'test_wait_archive', 'fast_intake', 'local_server', 'updates')
 
 

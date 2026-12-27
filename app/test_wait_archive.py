@@ -152,6 +152,31 @@ def test(base, long_form=True, desktop=CLI, *, held=False, history_reference=Non
     def rename(name):
         with Server(root,desktop) as s:
             s.call("thread/name/set",dict(threadId=tid,name=name))
+    if mode == "paginated":
+        # An unlabelled sidebar item is a preview, not an empty conversation.
+        # Exercise the real name endpoint before assigning the ordinary fixture name.
+        preview = "完整的预览，不生成摘要，不添加编号。"*12
+        preview_log = root/"preview-receipts.jsonl"
+        sql("state_5","update threads set name=null,preview=?,title=?,memory_mode='disabled' where id=?",
+            preview,preview,tid)
+        def mark_preview():
+            return w.try_mark(root,section,tid,w.read_history(preview_log),preview_log,
+                              clock=lambda:time.time()+120)
+        saved_bytes=file.read_bytes()
+        assert mark_preview()==w.DONE
+        with Server(root,desktop) as reader:
+            shown=reader.call("thread/list",dict(includedThreadIds=[tid],archived=False,
+                sectionId=section,modelProviders=[],useStateDbOnly=True))["data"][0]
+        assert shown["name"]==preview+w.SUFFIX and shown["preview"]==preview
+        rename("外部命名器更新的名字")
+        assert mark_preview()==w.DONE
+        from contextlib import closing
+        with closing(w.connect(root)) as db:
+            seen=db.execute("select name,memory_mode,archived from threads where id=?",(tid,)).fetchone()
+        assert tuple(seen)==("外部命名器更新的名字"+w.SUFFIX,"disabled",0)
+        assert saved_bytes==file.read_bytes() and preview not in preview_log.read_text("utf8")
+        sql("state_5","update threads set memory_mode='enabled',preview='fixture' where id=?",tid)
+        print("PASS full preview and external rename retain their base, no memory mode or content change")
     rename(original)
     def spelling(p):
         return str(extended(p) if long_form else p)
@@ -337,6 +362,9 @@ def test(base, long_form=True, desktop=CLI, *, held=False, history_reference=Non
     assert calls.count("thread/name/set")==3
     verify(original+w.SUFFIX)
     rename("人工重新命名")
+    assert submit()==w.DONE
+    verify("人工重新命名"+w.SUFFIX)
+    rename("人工重新命名")
     assert submit()==w.MANUAL
     verify("人工重新命名")
     update(t+400)
@@ -370,7 +398,7 @@ def test(base, long_form=True, desktop=CLI, *, held=False, history_reference=Non
             return super().call(method,params)
     assert submit(Rejected)==submit()==w.UNKNOWN
     verify("新版手改")
-    assert calls.count("thread/name/set")==5
+    assert calls.count("thread/name/set")==6
     # New entry, no previous official result. Never trigger for an agent-created root.
     from contextlib import closing
     previous_entry = next(reversed(w.read_history(log)))
@@ -382,19 +410,26 @@ def test(base, long_form=True, desktop=CLI, *, held=False, history_reference=Non
     assert fast()[0]==w.NATURAL,fast()[0]
     assert submit()==w.NATURAL
     later = time.time()+48*3600
-    review = w.try_mark(root,section,tid,w.read_history(log),log,server=Trace,clock=lambda:later)
-    assert review==w.REVIEWED,review
-    assert next(reversed(w.read_history(log)))!=previous_entry
-    verify("新版手改"+w.REVIEW_SUFFIX)
+    result = w.try_mark(root,section,tid,w.read_history(log),log,server=Trace,clock=lambda:later)
+    assert result==w.NATURAL,result
+    assert next(reversed(w.read_history(log)))==previous_entry
+    verify("新版手改")
     status, pending = w.assess(root,section,tid,later,w.read_history(log),intake=True)
-    assert status==w.REVIEWED and not w.allow_request(status,pending,root,tid,None)
+    assert status==w.NATURAL and not w.allow_request(status,pending,root,tid,None)
+    if mode=="paginated":
+        expired = later+10*86400
+        assert w.try_mark(root,section,tid,w.read_history(log),log,server=Trace,clock=lambda:expired)==w.DONE
+        status, checked = w.assess(root,section,tid,expired,w.read_history(log),intake=True)
+        assert status==w.DONE and checked.expired and "未提取" in w.explain(status,checked)
+        assert not w.allow_request(status,checked,root,tid,None)
+        verify("新版手改"+w.SUFFIX)
     with closing(w.connect(root)) as db:
         latest=db.execute("select updated_at from threads where id=?",(tid,)).fetchone()[0]
     sql(mem,"insert into jobs(kind,job_key,status,input_watermark,last_success_watermark,finished_at,retry_remaining) values('memory_stage1',?,'done',?,?,?,3)",tid,latest,latest,latest+2)
     assert submit()==w.DONE
     verify("新版手改"+w.SUFFIX)
     assert calls.count("thread/name/set")==7
-    print("PASS agent-created root waits, review resolves to verified ready")
+    print("PASS agent-created root waits without intake, accepts a later genuine success")
     assert original not in log.read_text("utf8")
     assert contract(root)==initial, "共享库结构被另一端改写"
     assert not (root/"archived_sessions"/file.name).exists()

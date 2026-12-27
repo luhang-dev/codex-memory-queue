@@ -10,11 +10,11 @@
 | --- | --- |
 | Weekend menu | Wait. The helper leaves the title unmarked while processing is pending. |
 | **Weekend menu（可归档）** | Ready to archive. If you haven't continued the chat, you can archive it without opening the status window. |
-| **Weekend menu（需核查）** | Hold off. Processing stopped, hit an error or stalled for a long time. Open `Status.cmd` to see why. The helper keeps checking automatically. |
+| **Weekend menu（需核查）** | Hold off. Check for problems such as failed processing or conflicting records. Open `Status.cmd` to see why. The helper keeps checking automatically. |
 
 **An old marker can linger after you send another message.** Wait for the helper to verify the latest version. Titles can also go stale if you move the chat out of the section, pause the helper or local changes take time to appear. The Archive button in Codex always acts immediately.
 
-The helper marks a chat ready when Codex V2 reports first-stage success for the latest version it checked, even if that stage produced no output. A chat explicitly excluded from memory processing (`memory_mode` set to `disabled` or `polluted`) can also qualify if it meets the other conditions. In that case, `Status.cmd` explains the exclusion. The helper does not wait for global memory consolidation or guarantee that Codex saved any particular detail.
+**Ready to archive does not guarantee memory extraction.** The helper normally marks a chat ready when Codex V2 reports first-stage success for the latest version it checked, even if that stage produced no output. A chat explicitly excluded from memory processing (`memory_mode` set to `disabled` or `polluted`) can also qualify if it meets the other conditions. In that case, `Status.cmd` explains the exclusion. Certain [agent-created chats](#queue-a-chat) can also qualify once the official lookback window closes. The helper does not wait for global memory consolidation.
 
 **Legacy chats excluded from memory processing** keep their original title. Renaming one can cause Codex to reload an earlier memory setting from disk. Once the chat is idle, check `Status.cmd` for 可归档 and the reason for the exclusion. If you used 1.2.0 on these chats, check the original memory setting.
 
@@ -29,39 +29,43 @@ This independent project uses your signed-in Codex account. Validation and extra
 - The installer can enable V2 memory generation and use for **ordinary chats too**. Review the proposed changes before accepting. Move any chats you want to exclude out of an existing **待归档** section first.
 - macOS, ARM64, custom service endpoints and multiple profiles are unsupported. Avoid running two queue helpers against the same Codex home.
 
-**Windows x64 stable release 1.2.1** · [Download ZIP](https://github.com/luhang-dev/codex-memory-queue/releases/download/v1.2.1/CodexMemoryQueue-1.2.1-windows-x64.zip) · [Checksum](https://github.com/luhang-dev/codex-memory-queue/releases/download/v1.2.1/CodexMemoryQueue-1.2.1-windows-x64.zip.sha256)
+**Windows x64 stable release 1.2.2** · [Download ZIP](https://github.com/luhang-dev/codex-memory-queue/releases/download/v1.2.2/CodexMemoryQueue-1.2.2-windows-x64.zip) · [Checksum](https://github.com/luhang-dev/codex-memory-queue/releases/download/v1.2.2/CodexMemoryQueue-1.2.2-windows-x64.zip.sha256)
 
-**Already using 1.1.0 or 1.2.0 with default settings?** Signed automatic updates will install the new release. To check now, open `Updates.cmd` and choose **4**. The helper migrates old **（已提取）** markers only when its own records confirm it added them. It preserves manual edits. Wait for the new ready marker before archiving.
+**You can upgrade directly from 1.1.0, 1.2.0 or 1.2.1 to 1.2.2.** Release 1.2.0 has been withdrawn. With default settings, signed automatic updates will install the new release. To check now, open `Updates.cmd` and choose **4**. The helper migrates old **（已提取）** markers only when its own records confirm it added them. It preserves manual edits. Wait for the new ready marker before archiving.
 
 Moving from 1.0.x requires one manual upgrade using `Upgrade.cmd` from the new package. Choose `YES` for signed stable updates every six hours or `LOCAL` for manual updates.
 
 ## Set up the Windows package
 
 1. Finish one ordinary chat in Codex. Under **Assets** on the release page, download the Windows x64 ZIP and its matching `.sha256` file. The “Source code” archives lack the bundled runtime and engine.
-2. In PowerShell, calculate the hash of your ZIP. For version 1.2.1 run
+2. In PowerShell, calculate the hash of your ZIP. For version 1.2.2 run
 
    ```powershell
-   Get-FileHash .\CodexMemoryQueue-1.2.1-windows-x64.zip -Algorithm SHA256
+   Get-FileHash .\CodexMemoryQueue-1.2.2-windows-x64.zip -Algorithm SHA256
    ```
 
    Compare all digits with the checksum file. The custom engine is built independently and has no OpenAI signature. Stop if the source or checksum is in doubt. Keep Windows security protections enabled.
 3. Extract the entire ZIP into a new local folder and keep it for later use. Open `CodexMemoryQueue` and double-click **Install.cmd** as your usual Windows user. No administrator privileges are required.
 4. The prompts are in Chinese. Check the Codex directory, section and user settings. Type `YES` to proceed or press Enter to cancel. You can also type `LOCAL` to disable automatic updates. The installer creates **待归档** if needed and binds to its unique ID.
-5. Restart Codex, complete another ordinary chat and open **Status.cmd**. Checks run about every five minutes while you are signed in. Initial compatibility checks can take several rounds. Upgrades from 1.1.0 or 1.2.0 to 1.2.1 can reuse a verifiable real engine trial on the same desktop, section and engine after fresh isolated tests. Leave the test chat **待归档版本兼容性测试** untouched until validation finishes.
+5. Restart Codex, complete another ordinary chat and open **Status.cmd**. Checks run about every five minutes while you are signed in. Initial compatibility checks can take several rounds. Upgrades from 1.1.0, 1.2.0 or 1.2.1 to 1.2.2 can reuse a verifiable real engine trial on the same desktop, section and engine after fresh isolated tests. Leave the test chat **待归档版本兼容性测试** untouched until validation finishes.
 
 ## Queue a chat
 
-Move a titled, unpinned, local top-level chat to **待归档**. Let active work and queued messages finish. Both the last update and the move must be at least 90 seconds old.
+Move an unpinned local top-level chat to **待归档**. Let active work and queued messages finish. Both the last update and the move must be at least 90 seconds old. Move a chat out to withdraw it. A job already started may finish. The helper also recognizes a chat when Codex compresses its `.jsonl` file to a matching `.jsonl.zst` file.
 
-- For ordinary chats you started with memory enabled, the helper can request early processing for at most one eligible chat per check.
-- For independent local chats created by an agent (`agent_created_thread`), the helper only checks official records. If there is no record yet, it waits for Codex to process the chat on its own schedule. It never speeds up these chats. A normal wait has no marker. After both 24 hours in the queue and 12 hours beyond the configured idle period since the latest content, unresolved chats get a review marker. Conflicting evidence or exhausted retries can flag them sooner. The marker changes automatically when current proof arrives.
-- Subagents and attached tasks are excluded.
+- For ordinary chats you started with memory enabled, the helper can request early processing for at most one eligible chat per check. Subagents and attached tasks are excluded.
+- **The following deadline applies only to independent local chats created by an agent and explicitly identified as `agent_created_thread`.** The helper checks Codex records without requesting early extraction or spending extra quota. The official lookback window usually lasts 10 days from the latest chat update. `Status.cmd` shows the deadline. Normal waiting leaves the title unmarked, even after 24 hours.
+- Once that window closes, a chat of this type with no record of processing for the latest version can be marked ready if it is idle and has no errors. The details show **未提取** (“not extracted”). Failures and conflicting records still need review. No other chat qualifies on elapsed time alone.
 
-Move a chat out to withdraw it. A job already started may finish. A marker you type yourself cannot confirm the chat is ready.
+### Titles and renaming
+
+The helper appends a marker to the full current title. If the chat has no formal title, it uses the exact preview text currently visible in Codex. It supports UTF-8 and never shortens, numbers or summarizes the text. **The sidebar may cut off long titles. Open `Status.cmd` to see the marker and details directly.**
+
+If you rename a chat, the helper keeps the latest name. It may append a missing marker to that new name if the result still holds. If you remove just the marker and keep the same name, the helper respects that choice. The helper removes a suffix only when its records confirm it added that suffix. Manually added or duplicate markers cannot confirm readiness. Check `Status.cmd` if they conflict.
 
 | Control | Effect |
 | --- | --- |
-| `Status.cmd` | Check installation integrity, scheduled task and the time of the last queue report. |
+| `Status.cmd` | See markers, details and the last report time. Check installation integrity and the scheduled task. |
 | `Pause.cmd` / `Resume.cmd` | Stop or resume future checks. Work already underway can finish. |
 | `Upgrade.cmd` | Run from a **newly extracted** release after test processing finishes. Retains settings, receipts and the previous version. |
 | `Rollback.cmd` | Switch back to the previous intact helper and revalidate. Chats, memory and settings stay as they are. After reverting to 1.1.0, avoid moving marked chats out and back in. The old helper may append another suffix. Upgrade and verify again before archiving. |

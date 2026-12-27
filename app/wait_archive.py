@@ -12,6 +12,7 @@ import uuid
 from contextlib import closing
 from pathlib import Path
 from local_server import HOME, Server
+from rollout_files import resolve_rollout
 
 SECTION = None  # Bound once by the worker after reading this installation.
 NAME = "待归档"
@@ -22,6 +23,7 @@ MARKS = (OLD_SUFFIX, SUFFIX, REVIEW_SUFFIX)
 EXCLUDED = {"disabled": "该条关闭了记忆，不参加记忆处理",
             "polluted": "官方因外部上下文保护将该条排除，不参加记忆处理"}
 NATURAL = "等待官方自然处理，不主动提取"
+EXPIRED_AI = "AI 创建的独立聊天已过官方回看期，最新内容未提取，不再等待"
 READY = "已核实可归档，待标记"
 REVIEW = "等待标注需核查"
 REVIEWED = "已标注需核查"
@@ -85,6 +87,20 @@ def digest(name):
     return hashlib.sha256(name.encode("utf8")).hexdigest()
 
 
+def checked_file(home, tid, declared, mode):
+    """Keep the declared path for V2. A compressed file needs a logical size."""
+    physical, size = resolve_rollout(home, declared, tid)
+    if physical.suffix == ".zst" and mode == "paginated":
+        with closing(connect(home, (("u", "thread_history_1"),))) as db:
+            meta = db.execute("""select p.next_rollout_byte_offset, t.rollout_end_byte_offset
+                    from u.thread_history_projection_state p
+                    join u.thread_turns t on t.thread_id=p.thread_id
+                    where p.thread_id=? order by t.rollout_ordinal desc limit 1""", (tid,)).fetchone()
+        if not meta or meta[0] != size or not 0 < (meta[1] or 0) <= size:
+            raise ValueError("压缩聊天投影不完整")
+    return physical, size
+
+
 @dataclass(frozen=True)
 class Check:
     key: str
@@ -103,6 +119,16 @@ class Check:
     owned: str | None
     reason: str = ""
     retry_early: bool = False
+    preview: str = ""
+    source: str | None = None
+    child_files: tuple = ()
+    deadline_ms: int | None = None
+    expired: bool = False
+    proof_lost: bool = False
+
+    @property
+    def base(self):
+        return self.name.removesuffix(self.owned) if self.owned else (self.name or self.preview)
 
     @property
     def request(self):
@@ -119,6 +145,33 @@ def decision(home, section, tid, now, history, *, intake=False, desktop=None):
 @dataclass(frozen=True)
 class NeedsReview:
     reason: str
+
+
+def natural_deadline(row, check, mem, now):
+    """Only a clean, explicitly agent-created standalone conversation can age out."""
+    if (check.source != "agent_created_thread" or check.early or check.mode != "enabled"
+            or check.proof_lost or check.discarded):
+        return None
+    status, water, success, output = check.proof
+    if status is None:
+        if any(v is not None for v in (water, success, output, check.finished)):
+            return None
+    elif status == "done":
+        # An older valid result may exist, but must never attest to the latest content.
+        if (type(water) is not int or water != success or not 0 < water < check.content_ms // 1000
+                or output not in (None, water) or type(check.finished) is not int
+                or not water <= check.finished <= now):
+            return None
+    else:
+        return None
+    if (row["lease_until"] or 0) > now or (row["retry_at"] or 0) > now:
+        return None
+    days = mem.get("max_rollout_age_days", 10)
+    if type(days) is not int or not 0 <= days <= 90:
+        return None
+    # The V2 query still accepts the exact boundary. Use the official millisecond
+    # timestamp, including its possible 1 ms advancement during a title update.
+    return check.version + days * 86_400_000
 
 
 def memory_result(row, check, mem, now, intake):
@@ -146,7 +199,13 @@ def memory_result(row, check, mem, now, intake):
         return READY
     if (success or 0) >= updated or (output or 0) >= updated:
         return NeedsReview("官方记录不一致")
-    if now - updated > mem.get("max_rollout_age_days", 10) * 86400:
+    if check.proof_lost:
+        return NeedsReview("原有的官方成功回执已失效，请核对记忆设置")
+    if check.expired and check.deadline_ms is not None and check.deadline_ms == natural_deadline(row, check, mem, now):
+        return READY
+    if check.deadline_ms is not None:
+        return NATURAL
+    if int(now * 1000) > check.version + mem.get("max_rollout_age_days", 10) * 86_400_000:
         return NeedsReview("已超过官方回看期")
     if status == "failed":
         return "官方提取失败，等官方重试"
@@ -186,7 +245,7 @@ def assess(home, section, tid, now, history, *, intake=False, desktop=None):
         row = db.execute("""
             select t.updated_at, t.updated_at_ms, t.memory_mode, t.thread_source, t.source, t.history_mode,
                    t.attached_thread_parent_id, t.section_entered_at_ms, t.is_pinned,
-                   t.rollout_path, length(trim(t.preview))>0 as visible,
+                   t.rollout_path, t.preview as preview, length(trim(t.preview))>0 as visible,
                    case when t.history_mode='paginated' then t.name
                         when t.history_mode='legacy' and trim(t.title) != trim(t.preview) then t.title end as name,
                    j.status, j.input_watermark, j.last_success_watermark, j.finished_at,
@@ -217,11 +276,13 @@ def assess(home, section, tid, now, history, *, intake=False, desktop=None):
             return "最后更新时间不一致，保留", None
         if now * 1000 - stamp < 90000:
             return "刚移入，留出撤销时间", None
-        path = Path(row["rollout_path"])
-        if not rollout_in(path, home / "sessions", tid):
-            return "聊天路径异常", None
-        if (home / "archived_sessions" / path.name).exists():
+        declared = Path(row["rollout_path"])
+        if (home / "archived_sessions" / declared.name).exists():
             return "归档位置已有同名文件，保留", None
+        try:
+            path, _ = checked_file(home, tid, declared, row["history_mode"])
+        except (OSError, ValueError, sqlite3.Error):
+            return "聊天路径异常", None
         stat = path.stat()
         if stat.st_mtime_ns // 1_000_000_000 > updated:
             return "文件比官方处理记录更新，等待核实", None
@@ -229,12 +290,12 @@ def assess(home, section, tid, now, history, *, intake=False, desktop=None):
             with recursive tree(id) as (
                 select ? union select e.child_thread_id from thread_spawn_edges e
                     join tree on tree.id=e.parent_thread_id)
-            select tree.id,t.archived,t.thread_source,t.updated_at_ms,t.thread_section_id,t.is_pinned,t.rollout_path,
+            select tree.id,t.archived,t.thread_source,t.updated_at_ms,t.thread_section_id,t.is_pinned,t.rollout_path,t.history_mode,
                    exists(select 1 from q.queued_items where thread_id=tree.id) as queued,
                    exists(select 1 from g.thread_goals where thread_id=tree.id and status not in
                           ('complete','paused','blocked')) as active
             from tree left join threads t on tree.id=t.id order by tree.id""", (tid,)).fetchall()
-        children = []
+        children, child_files = [], []
         for child in family:
             if child["queued"] or child["active"]:
                 return "仍有排队消息或进行中的目标", None
@@ -245,10 +306,14 @@ def assess(home, section, tid, now, history, *, intake=False, desktop=None):
             if (child["thread_source"] != "subagent" or child["thread_section_id"] or child["is_pinned"]
                     or not child["updated_at_ms"] or child["updated_at_ms"] > row["updated_at_ms"]):
                 return "有关联聊天需要单独核实", None
-            child_path = Path(child["rollout_path"])
-            if (not rollout_in(child_path, home / "sessions", child["id"])
-                    or (home / "archived_sessions" / child_path.name).exists()):
+            try:
+                child_path, child_size = checked_file(home, child["id"], Path(child["rollout_path"]),
+                                                      child["history_mode"])
+                child_stat = child_path.stat()
+            except (OSError, ValueError, sqlite3.Error):
                 return "子线程文件需核实", None
+            child_files.append((str(child_path), child_stat.st_ino, child_stat.st_size,
+                                child_stat.st_mtime_ns, child_size))
             children.append((child["id"], child["updated_at_ms"]))
         stat_key = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
         name = (row["name"] or "").strip()
@@ -292,9 +357,20 @@ def assess(home, section, tid, now, history, *, intake=False, desktop=None):
                 last.get("early") is False or
                 ("early" not in last and last["action"] == "mark-review")):
             early = False
+        preview = (row["preview"] or "") if not name and row["history_mode"] == "paginated" else ""
+        lost = bool(last and same_file and row["thread_source"]=="agent_created_thread"
+                    and (last.get("proof_lost") or (last.get("mode")=="enabled"
+                    and last.get("state") == DONE and not last.get("expired")
+                    and last.get("proof", [None])[0]=="done"))
+                    and not (proof[0]=="done" and proof[1]==proof[2] and proof[1] in
+                             (content_ms // 1000, ms // 1000)))
         check = Check(key, ms, stamp, row["rollout_path"], name, stat_key,
                       row["finished_at"], proof, tuple(children), row["memory_mode"],
-                      early, content_ms, discarded, owned)
+                      early, content_ms, discarded, owned, preview=preview,
+                      source=row["thread_source"], child_files=tuple(child_files), proof_lost=lost)
+        deadline = natural_deadline(row, check, mem, now)
+        if deadline is not None:
+            check = replace(check, deadline_ms=deadline, expired=int(now*1000) > deadline)
         # For legacy history the native rename reconciles memory_mode from
         # disk, potentially undoing a SQLite-only exclusion. This guard covers
         # adding, replacing, removing and recovering a marker alike.
@@ -319,22 +395,36 @@ def assess(home, section, tid, now, history, *, intake=False, desktop=None):
             return "需核查 · 旧格式聊天改名时记忆模式变化，暂停此条提取，请核对设置", None
         if last and last["state"] == UNKNOWN:
             return (RECOVER, check) if matches else (UNKNOWN, None)
+        manual = False
         if last and same_file and not matches and last["state"] in (DONE, REVIEWED):
-            return MANUAL, None
+            # A removed marker on the very same base is an intentional opt-out.
+            # A different base belongs to the new author. Never restore our old title.
+            prior_suffix = last.get("suffix", OLD_SUFFIX)
+            if (check.base.endswith(MARKS) or (prior_suffix in MARKS
+                    and last.get("target") == digest(check.base + prior_suffix))):
+                manual = True
         if now * 1000 - content_ms < 90000:
             if owned:
                 return STALE, check
             return "最近又有更新，等待聊天稳定", None
         outcome = memory_result(row, check, mem, now, intake)
+        if manual:
+            if outcome == READY:
+                waiting = wait_reason(home, tid, check, desktop)
+                return (waiting, None) if waiting else (MANUAL, check)
+            return MANUAL, None
         # A title we cannot edit is not a reason to suppress otherwise eligible
         # memory processing. Never interpret its text as official proof.
         if outcome != SUBMIT:
-            if not name:
+            if not check.base.strip():
                 return "需核查，未取得正式标题，命名后复核", None
-            if not owned and name.endswith(MARKS):
+            if not owned and check.base.endswith(MARKS):
                 return "需核查，保留已有后缀，无法确认来自助手", None
         if outcome == READY:
-            if owned == SUFFIX and last["state"] == DONE and last["version"] == ms and same_file:
+            if (owned == SUFFIX and last["state"] == DONE and last["version"] == ms and same_file
+                    and last.get("mode") == check.mode and tuple(last.get("proof", ())) == check.proof
+                    and last.get("finished") == check.finished and last.get("expired", False) == check.expired
+                    and last.get("proof_lost", False) == check.proof_lost):
                 return DONE, check
             return READY, check
         if owned in (SUFFIX, OLD_SUFFIX):
@@ -344,8 +434,8 @@ def assess(home, section, tid, now, history, *, intake=False, desktop=None):
             return STALE, check
         if outcome == "官方提取中":
             return outcome, check
-        if isinstance(outcome, NeedsReview) or (overdue(check, now, mem) and name
-                                                and (owned or not name.endswith(MARKS))):
+        if isinstance(outcome, NeedsReview) or (check.deadline_ms is None and overdue(check, now, mem)
+                                                and check.base and (owned or not check.base.endswith(MARKS))):
             reason = outcome.reason if isinstance(outcome, NeedsReview) else "等待时间较长，仍未取得最新官方回执"
             # A long quota wait must not strand a still-eligible ordinary chat.
             # This flag is never set for agent-created or unsupported sources.
@@ -458,17 +548,17 @@ def completed_turn(home, tid, before):
             if main:
                 if row[4] != before.path or row[5] != before.entered:
                     return False
-                size = before.file[1]
             else:
-                path = Path(row[4])
-                if row[6] != "subagent" or row[7] or not rollout_in(path, home / "sessions", tid):
+                if row[6] != "subagent" or row[7]:
                     return False
-                stat = path.stat()
-                if stat.st_mtime_ns // 1_000_000_000 > version // 1000:
-                    return False
-                size = stat.st_size
+            path, size = resolve_rollout(home, Path(row[4]), tid, expected_end=row[3])
+            stat = path.stat()
+            if stat.st_mtime_ns // 1_000_000_000 > version // 1000:
+                return False
+            if main and (stat.st_ino, stat.st_size, stat.st_mtime_ns) != before.file:
+                return False
             return 0 < (row[2] or 0) <= row[3] == size
-    except (sqlite3.Error, TypeError, OSError):
+    except (sqlite3.Error, TypeError, OSError, ValueError):
         return False
 
 
@@ -509,7 +599,8 @@ def listed(client, tid, section, check):
             and row.get("sectionEnteredAt") == check.entered // 1000
             and row.get("updatedAt") == check.version // 1000
             and row.get("status", {}).get("type") in ("notLoaded", "idle")
-            and row.get("name") == check.name)
+            and (row.get("name") or "") == check.name
+            and (bool(check.name) or (bool(check.preview) and row.get("preview") == check.preview)))
 
 
 def confirm(client, home, section, tid, log, receipt, clock):
@@ -530,6 +621,8 @@ def confirm(client, home, section, tid, log, receipt, clock):
     before_ms = receipt["version"]
     cursor_ok = after.version // 1000 == before_ms // 1000 or after.version == before_ms + 1
     if (tuple(receipt["file"]) != after.file or not cursor_ok or
+            (state == DONE and receipt.get("expired") and
+             (after.source != "agent_created_thread" or not after.expired)) or
             (state != CLEARED and (receipt["finished"] != after.finished
              or tuple(receipt["proof"]) != after.proof
              or receipt.get("mode", "enabled") != after.mode))):
@@ -543,12 +636,15 @@ def confirm(client, home, section, tid, log, receipt, clock):
     return state
 
 
-def try_mark(home, section, tid, history, log, server=Server, clock=time.time, gate=None, expected=None):
+def try_mark(home, section, tid, history, log, server=Server, clock=time.time, gate=None, expected=None,
+             clear_only=False):
     if home == HOME and gate is None:
         raise RuntimeError("版本未核准")
     if gate:
         gate.check()
     status, before = decision(home, section, tid, clock(), history)
+    if clear_only and status != STALE:
+        return CANCEL
     if status not in (READY, REVIEW, STALE, RECOVER):
         return status
     if expected is not None and (status != READY or before.request != expected):
@@ -564,7 +660,7 @@ def try_mark(home, section, tid, history, log, server=Server, clock=time.time, g
             return CANCEL
         if status == RECOVER:
             return confirm(client, home, section, tid, log, history[before.key], clock)
-        base = before.name.removesuffix(before.owned) if before.owned else before.name
+        base = before.base
         if not base or base.endswith(MARKS):
             return MANUAL
         if status == STALE:
@@ -589,19 +685,24 @@ def try_mark(home, section, tid, history, log, server=Server, clock=time.time, g
             append(log, history[before.key], DONE if status == READY else REVIEWED,
                    version=before.version, content_ms=before.content_ms, file=before.file,
                    discarded=before.discarded, mode=before.mode, early=before.early,
+                   expired=before.expired, proof_lost=before.proof_lost,
                    finished=before.finished, proof=before.proof)
             return DONE if status == READY else REVIEWED
         # Distinct actions make pre-1.2 readers defer instead of stacking suffixes.
         receipt = dict(key=before.key, version=before.version, action=action, file=before.file,
                        content_ms=before.content_ms, discarded=before.discarded, mode=before.mode,
-                       early=before.early,
+                       early=before.early, expired=before.expired, proof_lost=before.proof_lost,
+                       base=digest(base), from_preview=bool(before.preview),
                        suffix=suffix, finished=before.finished, proof=before.proof,
                        target=digest(target), state=UNKNOWN)
         append(log, receipt, UNKNOWN)
         try:
-            safe = (not (home == HOME and (not (log.parent / "enabled").is_file() or paused(log.parent)))
-                    and decision(home, section, tid, clock(), history) == (status, before)
-                    and not wait_reason(home, tid, before, desktop))
+            # The native rename has no compare-and-set. Finish the expensive
+            # writer inspection first, then compare the live title and snapshot.
+            safe = (not wait_reason(home, tid, before, desktop)
+                    and listed(client, tid, section, before)
+                    and not (home == HOME and (not (log.parent / "enabled").is_file() or paused(log.parent)))
+                    and decision(home, section, tid, clock(), history) == (status, before))
         except Exception:
             append(log, receipt, CANCEL)
             raise
@@ -654,6 +755,13 @@ def publish(root, lines):
 
 
 def explain(status, check):
+    if status == MANUAL and check:
+        return explain(DONE, check) + "。保留手改标题"
+    if status == DONE and check and check.expired:
+        return "可归档 · " + EXPIRED_AI
+    if status == NATURAL and check and check.deadline_ms is not None:
+        limit = time.strftime("%Y-%m-%d %H:%M",time.localtime(check.deadline_ms/1000))
+        return NATURAL + "。回看期截至 " + limit + "，到期后自动复核"
     if status == DONE and check:
         return "可归档 · " + EXCLUDED.get(check.mode,
             "官方已处理最新内容" if check.proof[3] is not None else "官方已处理最新内容，当前无单条输出")
@@ -663,9 +771,11 @@ def explain(status, check):
 
 
 def allow_request(status, check, home, tid, desktop):
+    if not check or not check.early or check.mode != "enabled" or check.expired:
+        return False
     if status == SUBMIT:
         return True
-    return (status == REVIEWED and check.retry_early and check.early and check.mode == "enabled"
+    return (status == REVIEWED and check.retry_early
             and not wait_reason(home, tid, check, desktop))
 
 
@@ -687,7 +797,14 @@ def run(home, section, root, execute=False, accelerate=False, gate=None):
             if result in (READY, REVIEW, STALE, RECOVER):
                 if execute:
                     result = try_mark(home, section, tid, history, log, gate=gate)
-                    if result in (CLEARED, DONE, REVIEWED):
+                    if result == STALE:
+                        # The native legacy rename can change metadata. If this
+                        # invalidated our new suffix, only undo our own write.
+                        history = read_history(log)
+                        result, check = inspect_item()
+                        if result == STALE and check and check.owned:
+                            result = try_mark(home, section, tid, history, log, gate=gate, clear_only=True)
+                    if result in (CLEARED, DONE, REVIEWED, MANUAL, NATURAL):
                         history = read_history(log)
                         result, check = inspect_item()
                 else:
@@ -713,8 +830,8 @@ def display_report(home, section, text):
     """Resolve titles only for an interactive status request. Never store them in the report."""
     with closing(connect(home)) as db:
         names = {r[0]: r[1] for r in db.execute("""
-            select id,case when history_mode='paginated' then name
-              when history_mode='legacy' and trim(title) != trim(preview) then title end
+            select id,coalesce(nullif(case when history_mode='paginated' then name
+              when history_mode='legacy' and trim(title) != trim(preview) then title end,''),preview)
             from threads where thread_section_id=? and archived=0""", (section,))}
     lines = []
     for line in text.splitlines():

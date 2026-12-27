@@ -243,6 +243,30 @@ def probe_workspace(data):
         _discard(ticket)
 
 
+def _original_trial_marker(log, key, current):
+    """Recognize just the logged 1.1.0 add -> 1.2.x title migration."""
+    from wait_archive import DONE, UNKNOWN, digest
+    if (current.get("action") != "mark-ready" or current.get("state") != DONE
+            or current.get("target") != digest("待归档版本兼容性测试（可归档）")):
+        return None
+    entries = [row for line in log.read_text("utf8").splitlines()
+               if (row := json.loads(line)).get("key") == key]
+    if len(entries) < 3 or entries[-1] != current:
+        return None
+    original, intent = entries[-3:-1]
+    if (original.get("action") != "add" or original.get("state") != DONE
+            or intent.get("state") != UNKNOWN or intent.get("action") != current["action"]
+            or intent.get("target") != current["target"] or not original.get("file")
+            or any(original.get(k) != intent.get(k) or original.get(k) != current.get(k)
+                   for k in ("file", "finished", "proof"))):
+        return None
+    before, after = original.get("version"), current.get("version")
+    if (type(before) is not int or type(after) is not int or before != intent.get("version")
+            or (after // 1000 != before // 1000 and after != before + 1)):
+        return None
+    return original
+
+
 def same_engine_proof(data, active, binding):
     """Carry forward a verified trial only from a pinned, identical engine.
 
@@ -253,14 +277,15 @@ def same_engine_proof(data, active, binding):
     import validate_upgrade as trial
     from wait_archive import read_history, digest, DONE
     known = {"1.1.0":"4a69bee7f62ed4eb6276789257cb623813e04ab4eec65751652ca496fe5664a4",
-             "1.2.0":"ca92bd261c6bc5cfee8fc08067a5aeecc2ab98b9f0cc9c605854fc49703e337d"}
+             "1.2.0":"ca92bd261c6bc5cfee8fc08067a5aeecc2ab98b9f0cc9c605854fc49703e337d",
+             "1.2.1":"67fd4a187a63ba065f1842cf28cb97a950197523ed172f3ad75cb1f0cd5edbbd"}
     state = lc._state(data.parent / "current.json")
-    if not state or state["version"] != "1.2.1" or state["previous"] not in known:
+    if not state or state["version"] != "1.2.2" or state["previous"] not in known:
         return None
     previous = state["previous"]
     old_manifest = known[previous]
     if (state["releases"].get(previous) != old_manifest
-            or state["releases"].get("1.2.1") != binding["manifest"]):
+            or state["releases"].get(state["version"]) != binding["manifest"]):
         return None
     old = active.get("binding", {})
     if (not active.get("verified") or not active.get("tests")
@@ -275,29 +300,42 @@ def same_engine_proof(data, active, binding):
     idle = memory_settings()[0].get("min_rollout_idle_hours", 6)*3600
     p = active.get("pilot") or {}
     prior = active.get("prior_engine_trial")
-    if prior:
-        # 1.2.0 kept the worker and result of the single original trial.
+    if prior is not None:
+        # 1.2.0 and 1.2.1 retained the identity of the original pilot.
         # Require its unique completed receipt and recheck the original V2
         # job against the current idle limit. Never trust a chain of flags.
-        origin = "1.1.0"
+        if not isinstance(prior, dict) or p:
+            return None
+        origin = prior.get("version")
         verified = prior.get("verified")
-        if (previous != "1.2.0" or p or prior.get("version") != origin
-                or not verified or verified > active["verified"]
+        origins = {"1.2.0": ("1.1.0",), "1.2.1": ("1.1.0", "1.2.0")}
+        if (origin not in origins.get(previous, ())
+                or type(verified) is not int or not 0 < verified <= active["verified"]
                 or prior.get("manifest") != known[origin]
                 or state["releases"].get(origin) != known[origin]):
             return None
         matches = [(key, rec) for key, rec in history.items()
                    if key.startswith(prior["id"] + "/") and rec.get("finished") == prior["finished"]
-                   and rec.get("action") == "add" and rec.get("state") == DONE]
+                   and rec.get("state") == DONE]
         if len(matches) != 1:
             return None
         key, rec = matches[0]
+        if origin == "1.1.0" and rec.get("action") == "mark-ready":
+            rec = _original_trial_marker(data/"receipt.jsonl", key, rec)
+            if not rec:
+                return None
         evidence = rec.get("proof")
         if (not isinstance(evidence, list) or len(evidence) != 4
                 or type(evidence[1]) is not int or evidence[1] <= 0):
             return None
-        p = dict(id=prior["id"], worker=prior["worker"], entered=int(key.split("/")[1]),
-                 version=evidence[1]*1000, idle=idle, step="marked", finished=prior["finished"],
+        content_ms = rec.get("content_ms", evidence[1]*1000)
+        if type(content_ms) is not int or content_ms // 1000 != evidence[1]:
+            return None
+        entry = key.split("/", 1)[1]
+        if not re.fullmatch(r"[1-9][0-9]*", entry):
+            return None
+        p = dict(id=prior["id"], worker=prior["worker"], entered=int(entry),
+                 version=content_ms, idle=idle, step="marked", finished=prior["finished"],
                  output=evidence[3] is not None, integration=prior["integration"])
     if (p.get("step") != "marked" or type(p.get("output")) is not bool
             or p.get("integration") != ("official-pass" if p["output"] else "no-output")
@@ -311,13 +349,18 @@ def same_engine_proof(data, active, binding):
                 or n in ("app/local_server.py", "app/validate_upgrade.py")}
     if engine_files(prev_files) != engine_files(now_files):
         return None
+    if origin != previous:
+        original = lc._manifest(prev.parent / origin, known[origin])
+        if engine_files(original) != engine_files(now_files):
+            return None
     # The old status is only useful together with the target-bound official job
     # and the verified title operation. The user may already have archived it.
     if stamp(prev/"bin/codex.exe") != ident.get("cliStamp"):
         return None
     if trial.proof(p) != (p["finished"], p["output"]):
         return None
-    rec = history.get(f"{p['id']}/{p['entered']}", {})
+    if prior is None:
+        rec = history.get(f"{p['id']}/{p['entered']}", {})
     sec = p["version"] // 1000
     action, suffix = ("add","（已提取）") if origin == "1.1.0" else ("mark-ready","（可归档）")
     if (rec.get("state") != DONE or rec.get("action") != action

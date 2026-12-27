@@ -1,0 +1,48 @@
+name: Tests
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows x64 / offline tests
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+          architecture: x64
+      - name: Run all synthetic tests without skips
+        run: python -I -B -X utf8 tools/check.py
+
+  engine:
+    name: Upstream V2 / verify source and selector
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the pinned Codex source archive
+        run: |
+          curl --fail --silent --show-error --retry 3 --max-time 120 \
+            https://codeload.github.com/openai/codex/tar.gz/refs/tags/rust-v0.180.0 \
+            --output "$RUNNER_TEMP/codex.tar.gz"
+      - name: Verify archive, apply the intake patch and compare every source file
+        run: |
+          python3 -I -B -X utf8 engine/build.py "$RUNNER_TEMP/codex.tar.gz" \
+            "$RUNNER_TEMP/verified" --prepare-only

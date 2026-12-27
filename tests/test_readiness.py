@@ -1,6 +1,7 @@
 """Synthetic queues. No account, user titles, model requests or scheduler changes."""
 import os
 from pathlib import Path
+from functools import partial
 import json
 import sqlite3
 import sys
@@ -8,7 +9,7 @@ import tempfile
 import time
 import unittest
 import uuid
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from contextlib import closing
 
 if os.name == "nt":
@@ -116,6 +117,81 @@ class Queue(unittest.TestCase):
         self.assertIn(w.NATURAL,lines[0])
         self.assertFalse(self.log.exists())
         self.assertEqual(self.title(),self.name)
+
+    def test_quota_recovery_waits_for_the_selected_chats_latest_success(self):
+        self.sql("update threads set thread_source='user'")
+        for flag in ("enabled", "fast-enabled"):
+            (self.home / flag).touch()
+        journal = self.home / "intake.jsonl"
+        quota = {"usedPercent": 99, "resetsAt": self.now - 1}
+        calls = []
+        requests = []
+        case = self
+
+        class LocalIntake(fast.Intake):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def call(self, method, params):
+                calls.append(method)
+                if method == "account/rateLimits/read":
+                    return {"rateLimits": {"secondary": quota}}
+                if method == "thread/start":
+                    return {"thread": {"id": "worker", "source": "exec"}}
+                case.assertEqual(method, "turn/start")
+                requests.append(self.request)
+                return {"reply": "OK"}
+
+            def observe(self, finish):
+                # The acknowledgement arrives before the official job finishes.
+                case.job("running", output=False)
+                return finish()
+
+        gate = Mock(record={"identity": {"directory": str(self.home)}})
+        def tick():
+            return w.run(self.home, self.section, self.home, execute=True, accelerate=True, gate=gate)[0]
+
+        with patch.object(fast, "HOME", self.home), patch.object(w, "SECTION", self.section), \
+                patch.object(fast, "Intake", LocalIntake), \
+                patch.object(w, "try_mark", partial(w.try_mark, server=self.server)):
+            self.assertIn("额度保护", tick())
+            self.assertEqual(calls, ["account/rateLimits/read"])
+            self.assertFalse(journal.exists())
+            self.assertEqual(self.title(), self.name)
+            quota["usedPercent"] = 0
+            tick()
+            self.assertEqual(requests, [(self.id, self.ms, self.entered, str(self.file))])
+            self.assertIn("官方提取中", tick())
+            self.assertFalse(self.calls)
+            self.assertFalse(self.log.exists())
+            self.job(output=False)
+            self.assertIn("无单条输出", tick())
+            receipts = self.log.read_bytes()
+            self.assertIn("可归档", tick())
+            self.assertEqual(self.log.read_bytes(), receipts)
+        self.assertEqual(calls, ["account/rateLimits/read"] * 2 + ["thread/start", "turn/start"])
+        self.assertEqual(self.calls, [w.PREFIX + self.name])
+        self.assertEqual(w.pending(self.home, self.section), [self.id])
+        events = [json.loads(line) for line in journal.read_bytes().splitlines()]
+        self.assertEqual([e["id"] for e in events if e["result"] == "trigger"], [self.id])
+
+    def test_excluded_user_chat_never_submits_or_fabricates_success(self):
+        self.sql("update threads set thread_source='user', memory_mode='disabled'")
+        with patch.object(fast, "process") as submit, \
+                patch.object(w, "try_mark", partial(w.try_mark, server=self.server)):
+            for mode in ("disabled", "polluted"):
+                self.sql("update threads set memory_mode=?", mode)
+                report = w.run(self.home, self.section, self.home, execute=True, accelerate=True)
+                self.assertIn("不参加记忆", report[0])
+                self.assertNotIn("官方已处理", report[0])
+                self.assertEqual(self.title(), w.PREFIX + self.name)
+                self.assertEqual(self.sql("select memory_mode,archived from threads"), [(mode, 0)])
+            submit.assert_not_called()
+        self.assertEqual(len(self.calls), 1)
+        self.assertFalse(self.sql("select * from jobs", db="memories_v2_1"))
 
     def test_no_review_at_24_hours_unless_there_is_a_real_anomaly(self):
         self.now=self.entered//1000+86400-1
@@ -664,8 +740,25 @@ class Queue(unittest.TestCase):
         self.sql("update thread_turns set status='completed'",db="thread_history_1")
         self.assertEqual(self.rename(),w.DONE)
 
+    def test_withdrawal_after_startup_blocks_submission(self):
+        self.sql("update threads set thread_source='user'")
+        for flag in ("enabled", "fast-enabled"):
+            (self.home / flag).touch()
+        gate = Mock(record={"identity": {"directory": str(self.home)}})
+        with patch.object(fast, "HOME", self.home), patch.object(w, "SECTION", self.section), \
+                patch.object(fast, "Intake") as intake:
+            host = intake.return_value.__enter__.return_value
+            host.call.return_value = {"rateLimits": {"primary": {"usedPercent": 0}}}
+            host.begin.side_effect = lambda: self.sql("update threads set thread_section_id=null")
+            report = w.run(self.home, self.section, self.home, execute=True, accelerate=True, gate=gate)
+            host.begin.assert_called_once()
+            host.submit.assert_not_called()
+        self.assertIn("取消本次触发", report[0])
+        self.assertFalse((self.home / "intake.jsonl").exists())
+        self.assertFalse(self.log.exists())
+        self.assertEqual(self.title(), self.name)
+
     def test_trigger_must_recheck_queue_after_a_last_minute_pause(self):
-        from unittest.mock import Mock
         self.sql("update threads set thread_source='user'")
         (self.home/"enabled").touch()
         (self.home/"fast-enabled").touch()

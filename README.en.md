@@ -14,7 +14,7 @@
 
 **An old marker can linger after you send another message.** Wait for the helper to verify the latest version. Titles can also go stale if you move the chat out of the section, pause the helper or local changes take time to appear. The Archive button in Codex always acts immediately.
 
-**Ready to archive does not guarantee memory extraction.** The helper normally marks a chat ready when Codex V2 reports first-stage success for the latest version it checked, even if that stage produced no output. A chat explicitly excluded from memory processing (`memory_mode` set to `disabled` or `polluted`) can also qualify if it meets the other conditions. In that case, `Status.cmd` explains the exclusion. Certain [agent-created chats](#queue-a-chat) can also qualify once the official lookback window closes. The helper does not wait for global memory consolidation.
+**A ready marker does not guarantee that Codex saved a memory.** Normally, Codex V2 must confirm first-stage success for the latest content, even if there was no output. You need not wait for global consolidation. Two exceptions can qualify without a current success record if all other checks pass. These are chats explicitly excluded from memory processing (`disabled` or `polluted`) and [qualifying AI chats beyond the lookback window](#queue-a-chat). `Status.cmd` explains the exclusion or reports 未提取 (“not extracted”).
 
 **Legacy chats excluded from memory processing** keep their original title. Renaming one can cause Codex to reload an earlier memory setting from disk. Once the chat is idle, check `Status.cmd` for 可归档 and the reason for the exclusion. If you used 1.2.0 on these chats, check the original memory setting.
 
@@ -55,7 +55,7 @@ Moving from 1.0.x requires one manual upgrade using `Upgrade.cmd` from the new p
 
 Move an unpinned local top-level chat to **待归档**. Let active work and queued messages finish. Both the last update and the move must be at least 90 seconds old. Move a chat out to withdraw it. A job already started may finish. The helper also recognizes a chat when Codex compresses its `.jsonl` file to a matching `.jsonl.zst` file.
 
-- For ordinary chats you started with memory enabled, the helper can request early processing for at most one eligible chat per check. Subagents and attached tasks are excluded.
+- The helper may request early processing for one eligible local main chat with memory enabled per check. For compatibility, an ordinary chat with an empty source field can also qualify. Subagents and attached tasks are excluded.
 - **The following deadline applies only to independent local chats created by an agent and explicitly identified as `agent_created_thread`.** The helper checks Codex records without requesting early extraction or spending extra quota. The official lookback window usually lasts 10 days from the latest chat update. `Status.cmd` shows the deadline. Normal waiting leaves the title unmarked, even after 24 hours.
 - Once that window closes, a chat of this type with no record of processing for the latest version can be marked ready if it is idle and has no errors. The details show **未提取** (“not extracted”). Failures and conflicting records still need review. No other chat qualifies on elapsed time alone.
 
@@ -91,8 +91,8 @@ Choose **1** in `Updates.cmd` for stable releases, **2** to include beta builds,
 
 ## What runs and what stays on disk
 
-The bundled app-server uses a [small change to the first-stage candidate query](engine/queue.patch) to select one queued chat early. Codex's V2 reading, prompts, extraction and consolidation stay unchanged. Other chats remain subject to ordinary Codex scheduling. The helper leaves the installed desktop app and system CLI in place.
+The bundled app-server uses a [small change to the first-stage candidate query](https://github.com/luhang-dev/codex-memory-queue/blob/main/engine/queue.patch) to select one queued chat early. Codex's V2 reading, prompts, extraction and consolidation stay unchanged. Other chats remain subject to ordinary Codex scheduling. The helper leaves the installed desktop app and system CLI in place.
 
 The default installation is `%LOCALAPPDATA%\CodexMemoryQueue`. Its `data` folder keeps local records such as chat IDs, timestamps, file metadata and title hashes to avoid duplicate work. The helper uses `CODEX_HOME` or the current user's `.codex` folder by default. The helper does not upload chats, credentials or local records to GitHub. Update checks contact GitHub. The status window resolves titles locally for display. Keep these directories and screenshots private.
 
-[Contributing](CONTRIBUTING.md) · [Security reporting](SECURITY.md) · [Build and verification](MAINTAINING.md) · [Apache-2.0](LICENSE) · [Third-party notices](THIRD_PARTY.md)
+[Contributing](CONTRIBUTING.md) · [Project instructions](https://github.com/luhang-dev/codex-memory-queue/blob/main/AGENTS.md) · [Design decisions](https://github.com/luhang-dev/codex-memory-queue/blob/main/docs/decisions.md) · [Security reporting](SECURITY.md) · [Build and verification](https://github.com/luhang-dev/codex-memory-queue/blob/main/MAINTAINING.md) · [Apache-2.0](LICENSE) · [Third-party notices](THIRD_PARTY.md)

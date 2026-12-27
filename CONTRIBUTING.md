@@ -8,14 +8,16 @@
 
 ## 提交修改
 
-1. 在独立的源码目录开发，避免使用个人 Codex 目录或已安装的助手做测试。使用合成数据，给修复加一条能重现原问题的测试，再核对一个应当正常工作的相近情形。
-2. 保留用户手动入组、官方 V2 处理、当前版本成功回执和用户手动归档这四个条件。无法确认回执时保留队列。涉及引擎时请先读 [筛选补丁与构建](engine/README.md)。
-3. 在 Windows x64 的仓库根目录运行下方单元测试。需要验证安装包时参考 [维护说明](MAINTAINING.md)。提交前检查差异，排除本机构建产物、凭据和运行记录。
-4. 在拉取请求中说明影响、测试结果和未验证的部分。请区分模拟测试、实际安装和账号提取验证。修改使用步骤时同步更新中英文说明。
+1. 用独立的源码目录和虚构聊天复现问题。先读[项目维护规则](https://github.com/luhang-dev/codex-memory-queue/blob/main/AGENTS.md)和[设计决策](https://github.com/luhang-dev/codex-memory-queue/blob/main/docs/decisions.md)。修复时保留一个应当正常工作的相近情形做对照。
+2. 用户手动入组和归档。保留单条提前提取，保持官方 V2 记忆处理逻辑。**可归档与提取成功有不同的判据。** 普通聊天需要覆盖最新内容的成功回执，第一阶段无输出也可成功。明确排除记忆的聊天和符合严格超期条件的 AI 独立聊天可依各自理由放行，不得记为提取成功。依据不明时保留队列并复核。涉及引擎请先读[筛选补丁与构建](engine/README.md)。
+3. 在 Windows x64 安装 Python 3.14，从源码仓库根目录执行下方检查。全套测试使用合成数据，不需要登录 Codex。不要在个人聊天目录或已安装的助手里运行。提交前排除本机构建产物、凭据和运行记录。
+4. 在拉取请求里说明用户会看到的变化、测试结果和未验证部分。区分自动测试、安装演练和真实账号验证。改变使用步骤时同步更新中英文说明。设计取舍发生变化时在原决策条目写明原因。
 
 ```powershell
-python -B -X utf8 -m unittest discover -s tests -v
+python -I -B -X utf8 tools/check.py
 ```
+
+[GitHub 测试](https://github.com/luhang-dev/codex-memory-queue/blob/main/.github/workflows/tests.yml)还会用固定版本的官方源码校验筛选补丁。测试不会发布安装包。完整验收步骤见[维护说明](https://github.com/luhang-dev/codex-memory-queue/blob/main/MAINTAINING.md)。
 
 ## Report a problem
 
@@ -25,7 +27,9 @@ Keep chats, receipts, databases, personal paths, account settings, full screensh
 
 ## Submit a change
 
-1. Work in a separate source checkout with synthetic data. Keep your personal Codex home and live installation out of tests. Cover the original failure and a similar case that should still work.
-2. Preserve manual selection, Codex V2 processing, verification of success for the current chat version and manual archiving. Leave the queue intact when the result is uncertain. See the [engine notes](engine/README.md) before changing selection.
-3. Run the PowerShell test command above from the repository root on Windows x64. See [maintenance notes](MAINTAINING.md) for package checks. Review the diff for local builds, credentials and runtime data.
-4. In your pull request, describe the impact, checks performed and remaining gaps. Distinguish simulated tests, installation checks and live account validation. Update both guides when user steps change.
+1. Start with a separate source checkout, the [project instructions](https://github.com/luhang-dev/codex-memory-queue/blob/main/AGENTS.md) and the [design decisions](https://github.com/luhang-dev/codex-memory-queue/blob/main/docs/decisions.md). Use fictional chats to reproduce the bug and check a similar case that should still work.
+2. Users choose what to queue and archive. Preserve single-chat early processing and the official V2 memory pipeline. **Readiness to archive and successful extraction have different criteria.** Ordinary chats need first-stage success for the latest content, even if that stage produces no output. Explicitly excluded chats and qualifying independent AI chats past the strict lookback boundary may qualify for other documented reasons. Neither exception counts as extraction success. Keep uncertain entries for rechecking. Read the [engine notes](engine/README.md) before changing selection.
+3. Run the PowerShell command above from the source checkout on Windows x64 with Python 3.14. No Codex login is needed. Keep the live installation and personal profiles out of tests. Exclude credentials, local builds and runtime data from your diff.
+4. In your pull request, describe user-visible changes, test results and remaining gaps. Report automated tests, installation checks and live account validation separately. Update both user guides when steps change. Record the reasons for any revised design decision in its existing entry.
+
+[GitHub tests](https://github.com/luhang-dev/codex-memory-queue/blob/main/.github/workflows/tests.yml) also check the selector patch against the pinned upstream source. Publishing a release requires [separate verification](https://github.com/luhang-dev/codex-memory-queue/blob/main/MAINTAINING.md).

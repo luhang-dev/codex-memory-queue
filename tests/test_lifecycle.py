@@ -89,6 +89,29 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.settings.read_bytes(), b'{"manual":true}')
         self.assertEqual(self.configure.call_count, 1)
 
+    def test_version_switch_and_uninstall_preserve_binding_and_new_receipts(self):
+        self.action("install")
+        records = {
+            "settings.json": b'{"section":"original"}',
+            "receipt.jsonl": b'{"key":"one/1","action":"prefix-ready"}\n',
+            "intake.jsonl": b'{"id":"two","result":"trigger"}\n',
+        }
+        for name, payload in records.items():
+            (self.data / name).write_bytes(payload)
+        self.bundle = self.make("1.1.0")
+        for operation in ("upgrade", "rollback", "uninstall", "install"):
+            with self.subTest(operation=operation):
+                self.action(operation)
+                for name, payload in records.items():
+                    self.assertEqual((self.data / name).read_bytes(), payload)
+                if operation == "upgrade":
+                    # A rollback must retain work recorded by the newer version.
+                    records["intake.jsonl"] += b'{"id":"two","result":"confirmed"}\n'
+                    records["receipt.jsonl"] += b'{"key":"two/2","action":"prefix-ready"}\n'
+                    for name in ("intake.jsonl", "receipt.jsonl"):
+                        (self.data / name).write_bytes(records[name])
+        self.configure.assert_called_once()
+
     def test_tampering_and_extra_files_preserved(self):
         self.action("install")
         app = self.root / "releases/1.0.0/app"

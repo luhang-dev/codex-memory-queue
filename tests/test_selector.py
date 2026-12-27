@@ -67,7 +67,9 @@ class SelectorTest(unittest.TestCase):
 
     def test_restricted_sources_and_status(self):
         for key, value in [("attached_thread_parent_id", "parent"), ("is_pinned", 1),
-                           ("source", "exec"), ("thread_source", "agent")]:
+                           ("source", "exec"), ("thread_source", "agent_created_thread"),
+                           ("thread_source", "subagent"), ("thread_source", "voice_chat"),
+                           ("thread_source", "chatgpt_handoff"), ("thread_source", "unknown")]:
             with self.subTest(key=key):
                 self.db.execute(f"UPDATE threads SET {key}=?", (value,))
                 self.assertEqual(self.selected(self.request), [])

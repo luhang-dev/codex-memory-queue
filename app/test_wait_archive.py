@@ -167,13 +167,13 @@ def test(base, long_form=True, desktop=CLI, *, held=False, history_reference=Non
         with Server(root,desktop) as reader:
             shown=reader.call("thread/list",dict(includedThreadIds=[tid],archived=False,
                 sectionId=section,modelProviders=[],useStateDbOnly=True))["data"][0]
-        assert shown["name"]==preview+w.SUFFIX and shown["preview"]==preview
+        assert shown["name"]==w.PREFIX+preview and shown["preview"]==preview
         rename("外部命名器更新的名字")
         assert mark_preview()==w.DONE
         from contextlib import closing
         with closing(w.connect(root)) as db:
             seen=db.execute("select name,memory_mode,archived from threads where id=?",(tid,)).fetchone()
-        assert tuple(seen)==("外部命名器更新的名字"+w.SUFFIX,"disabled",0)
+        assert tuple(seen)==(w.PREFIX+"外部命名器更新的名字","disabled",0)
         assert saved_bytes==file.read_bytes() and preview not in preview_log.read_text("utf8")
         sql("state_5","update threads set memory_mode='enabled',preview='fixture' where id=?",tid)
         print("PASS full preview and external rename retain their base, no memory mode or content change")
@@ -323,7 +323,7 @@ def test(base, long_form=True, desktop=CLI, *, held=False, history_reference=Non
             return super().call(method,params)
     assert submit(Busy)==w.BUSY and get()==w.READY
     assert submit(expected=initial_check.request)==w.DONE
-    verify(original+w.SUFFIX)
+    verify(w.PREFIX+original)
     first=w.read_history(log)[initial_check.key]
     assert first["file"]==list(initial_check.file)
     assert get()==fast()[0]==submit()==w.DONE
@@ -360,10 +360,10 @@ def test(base, long_form=True, desktop=CLI, *, held=False, history_reference=Non
     assert get()==w.RECOVER
     assert submit()==submit()==w.DONE
     assert calls.count("thread/name/set")==3
-    verify(original+w.SUFFIX)
+    verify(w.PREFIX+original)
     rename("人工重新命名")
     assert submit()==w.DONE
-    verify("人工重新命名"+w.SUFFIX)
+    verify(w.PREFIX+"人工重新命名")
     rename("人工重新命名")
     assert submit()==w.MANUAL
     verify("人工重新命名")
@@ -372,11 +372,11 @@ def test(base, long_form=True, desktop=CLI, *, held=False, history_reference=Non
     status, review = fast()
     assert status == w.REVIEW and "不一致" in review.reason
     sql(mem,"delete from stage1_outputs")
-    rename("用户自己加的"+w.SUFFIX)
-    assert "已有后缀" in submit()
+    rename("用户自己加的"+w.PREFIX)
+    assert "已有标记" in submit()
     update(t+600)
     assert fast()[0]==w.SUBMIT
-    verify("用户自己加的"+w.SUFFIX)
+    verify("用户自己加的"+w.PREFIX)
     success(t+600)
     rename("新标题")
     class DuringWrite(Trace):
@@ -422,12 +422,12 @@ def test(base, long_form=True, desktop=CLI, *, held=False, history_reference=Non
         status, checked = w.assess(root,section,tid,expired,w.read_history(log),intake=True)
         assert status==w.DONE and checked.expired and "未提取" in w.explain(status,checked)
         assert not w.allow_request(status,checked,root,tid,None)
-        verify("新版手改"+w.SUFFIX)
+        verify(w.PREFIX+"新版手改")
     with closing(w.connect(root)) as db:
         latest=db.execute("select updated_at from threads where id=?",(tid,)).fetchone()[0]
     sql(mem,"insert into jobs(kind,job_key,status,input_watermark,last_success_watermark,finished_at,retry_remaining) values('memory_stage1',?,'done',?,?,?,3)",tid,latest,latest,latest+2)
     assert submit()==w.DONE
-    verify("新版手改"+w.SUFFIX)
+    verify(w.PREFIX+"新版手改")
     assert calls.count("thread/name/set")==7
     print("PASS agent-created root waits without intake, accepts a later genuine success")
     assert original not in log.read_text("utf8")
@@ -506,7 +506,7 @@ def test_held(root, desktop, section, tid, file, sql):
         result=submit()
         assert result==w.DONE,result
         assert child.read_bytes()==child_before and w.desktop_owner(w.writer_owners(root,cid),desktop)
-        assert title(owner)==original+w.SUFFIX and file.read_bytes()==before
+        assert title(owner)==w.PREFIX+original and file.read_bytes()==before
         after=state()
         assert after[1:]==(0,section)
         first=log.read_bytes()
@@ -514,7 +514,7 @@ def test_held(root, desktop, section, tid, file, sql):
         assert w.desktop_owner(w.writer_owners(root,tid),desktop)
         owner.call("thread/inject_items",dict(threadId=tid,items=[dict(type="message",role="user",
                    content=[dict(type="input_text",text="fixture_followup")])]))
-        assert title(owner)==original+w.SUFFIX
+        assert title(owner)==w.PREFIX+original
         assert file.read_bytes().startswith(before) and b"fixture_followup" in file.read_bytes()
         assert w.decision(root,section,tid,time.time()+130,w.read_history(log))[0]==w.STALE
         owner.call("thread/name/set",dict(threadId=tid,name="持有端再次手改"))

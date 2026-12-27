@@ -127,11 +127,11 @@ class Queue(unittest.TestCase):
         self.sql("update jobs set retry_remaining=0",db="memories_v2_1")
         self.assertEqual(self.read(),w.REVIEW)
         self.assertEqual(self.rename(),w.REVIEWED)
-        self.assertEqual(self.title(),self.name+w.REVIEW_SUFFIX)
+        self.assertEqual(self.title(),w.REVIEW_PREFIX+self.name)
         self.assertEqual(self.rename(),w.REVIEWED)
         self.job()
         self.assertEqual(self.rename(),w.DONE)
-        self.assertEqual(self.title(),self.name+w.SUFFIX)
+        self.assertEqual(self.title(),w.PREFIX+self.name)
         self.assertEqual(len(self.calls),2)
         self.assertNotIn(self.name,self.log.read_text("utf8"))
 
@@ -218,7 +218,7 @@ class Queue(unittest.TestCase):
         self.assertEqual(self.rename(),w.CLEARED)
         self.assertEqual(self.rename(),w.REVIEWED)
         self.assertEqual(self.rename(),w.REVIEWED)
-        self.assertEqual(self.title(),self.name+w.REVIEW_SUFFIX)
+        self.assertEqual(self.title(),w.REVIEW_PREFIX+self.name)
 
     def test_full_unnamed_preview_is_preserved_and_not_logged(self):
         preview=" 词语与案例 / 第二次整理 · 数据 🌿"*16
@@ -226,7 +226,7 @@ class Queue(unittest.TestCase):
         self.sql("update threads set name=null, preview=?,memory_mode='disabled'",preview)
         self.assertIn(preview,w.display_report(self.home,self.section,self.id+"  等待"))
         self.assertEqual(self.rename(),w.DONE)
-        self.assertEqual(self.title(),preview+w.SUFFIX)
+        self.assertEqual(self.title(),w.PREFIX+preview)
         self.assertEqual(self.rename(),w.DONE)
         self.assertEqual(len(self.calls),1)
         self.assertNotIn(preview,self.log.read_text("utf8"))
@@ -238,7 +238,7 @@ class Queue(unittest.TestCase):
         self.assertEqual(self.rename(),w.DONE)
         self.sql("update threads set name='新标题'")
         self.assertEqual(self.rename(),w.DONE)
-        self.assertEqual(self.title(),"新标题"+w.SUFFIX)
+        self.assertEqual(self.title(),w.PREFIX+"新标题")
         self.sql("update threads set name='新标题'")
         self.assertEqual(self.rename(),w.MANUAL)
         self.assertEqual(self.title(),"新标题")
@@ -259,7 +259,7 @@ class Queue(unittest.TestCase):
             self.assertEqual(self.rename(),w.CANCEL)
         self.assertFalse(self.calls)
         self.assertEqual(self.rename(),w.DONE)
-        self.assertEqual(self.title(),"另一个命名器完成了"+w.SUFFIX)
+        self.assertEqual(self.title(),w.PREFIX+"另一个命名器完成了")
 
     def test_external_retitle_during_last_writer_check_is_not_overwritten(self):
         self.job()
@@ -272,7 +272,7 @@ class Queue(unittest.TestCase):
         self.assertFalse(self.calls)
         self.assertEqual(self.title(),"最后一次查询时的新名字")
         self.assertEqual(self.rename(),w.DONE)
-        self.assertEqual(self.title(),"最后一次查询时的新名字"+w.SUFFIX)
+        self.assertEqual(self.title(),w.PREFIX+"最后一次查询时的新名字")
 
     def test_manual_removal_during_revocation_does_not_report_a_lost_proof(self):
         self.job(output=False)
@@ -362,7 +362,7 @@ class Queue(unittest.TestCase):
         self.assertEqual(self.rename(),w.DONE)
         self.assertEqual(self.read(),w.DONE)
 
-    def test_legacy_exclusion_is_status_only_even_when_a_suffix_would_change(self):
+    def test_legacy_exclusion_is_status_only_even_when_a_marker_would_change(self):
         self.sql("update threads set history_mode='legacy',title=?,thread_source='user'",self.name)
         for mode in ("disabled","polluted"):
             self.sql("update threads set memory_mode=?",mode)
@@ -449,15 +449,100 @@ class Queue(unittest.TestCase):
         self.old()
         old=self.log.read_bytes()
         self.assertEqual(self.rename(),w.DONE)
-        self.assertEqual(self.title(),self.name+w.SUFFIX)
+        self.assertEqual(self.title(),w.PREFIX+self.name)
         self.assertEqual(self.rename(),w.DONE)
         self.assertEqual(len(self.calls),1)
         self.assertTrue(self.log.read_bytes().startswith(old))
 
+    def old_tail(self, review=False, preview=False):
+        marker=w.REVIEW_PREFIX if review else w.PREFIX
+        self.sql("update threads set name=?,preview=?",self.name+marker,self.name if preview else "test")
+        s=self.file.stat()
+        item=dict(key=f"{self.id}/{self.entered}",action="mark-review" if review else "mark-ready",
+                  version=self.ms,content_ms=self.ms,suffix=marker,base=w.digest(self.name),
+                  target=w.digest(self.title()),from_preview=preview,early=False,
+                  proof=[None]*4,finished=None,mode="enabled",file=[s.st_ino,s.st_size,s.st_mtime_ns])
+        w.append(self.log,item,w.REVIEWED if review else w.DONE)
+
+    def test_move_verified_long_preview_suffix_once_without_shortening(self):
+        self.name="完整保留文字和空格  🌱 "*18+"标题结尾"
+        self.sql("update threads set memory_mode='disabled'")
+        self.old_tail(preview=True)
+        prefix=self.log.read_bytes()
+        self.assertEqual(self.rename(),w.DONE)
+        self.assertEqual(self.title(),w.PREFIX+self.name)
+        self.assertEqual(self.calls,[w.PREFIX+self.name])
+        receipt=w.read_history(self.log)[f"{self.id}/{self.entered}"]
+        self.assertTrue(receipt["from_preview"])
+        self.assertEqual(receipt["action"],"prefix-ready")
+        self.assertEqual(receipt["base"],w.digest(self.name))
+        self.assertTrue(self.log.read_bytes().startswith(prefix))
+        current=self.log.read_bytes()
+        self.assertEqual(self.rename(),w.DONE)
+        self.assertEqual(current,self.log.read_bytes())
+
+    def test_review_moves_to_front_then_success_replaces_only_our_prefix(self):
+        self.old_tail(review=True)
+        self.job('error',output=False)
+        self.sql("update jobs set retry_remaining=0",db="memories_v2_1")
+        self.assertEqual(self.rename(),w.REVIEWED)
+        self.assertEqual(self.title(),w.REVIEW_PREFIX+self.name)
+        self.assertEqual(self.rename(),w.REVIEWED)
+        self.job()
+        self.assertEqual(self.rename(),w.DONE)
+        self.assertEqual(self.title(),w.PREFIX+self.name)
+        self.assertEqual(len(self.calls),2)
+
+    def test_ordinary_wait_clears_old_review_without_adding_a_prefix(self):
+        self.old_tail(review=True)
+        self.assertEqual(self.rename(),w.CLEARED)
+        self.assertEqual(self.title(),self.name)
+        self.assertEqual(self.read(),w.NATURAL)
+
+    def test_never_claim_an_unverified_edge_or_nested_title(self):
+        self.job()
+        for mark in w.MARKS:
+            for text in (mark+self.name,self.name+mark,mark+self.name+mark):
+                self.sql("update threads set name=?",text)
+                self.assertIn("保留已有标记",self.rename())
+                self.assertEqual(self.title(),text)
+        self.assertFalse(self.log.exists())
+        self.assertFalse(self.calls)
+
+    def test_move_receipt_conflict_prevents_destructive_trimming(self):
+        self.old_tail()
+        self.job()
+        stored=next(iter(w.read_history(self.log).values()))
+        for bad in (dict(base="wrong"),dict(suffix=w.REVIEW_PREFIX),dict(action="prefix-ready")):
+            w.append(self.log,dict(stored,**bad),w.DONE)
+            self.assertEqual(self.rename(),w.UNKNOWN)
+            self.assertFalse(self.calls)
+        self.assertEqual(self.title(),self.name+w.PREFIX)
+
+    def test_move_cancelled_when_already_archived_or_removed(self):
+        self.old_tail()
+        self.job()
+        self.sql("update threads set archived=1")
+        self.assertEqual(self.rename(),w.CANCEL)
+        self.sql("update threads set archived=0,thread_section_id=null")
+        self.assertEqual(self.rename(),w.CANCEL)
+        self.assertEqual(self.title(),self.name+w.PREFIX)
+        self.assertFalse(self.calls)
+
+    def test_prefix_does_not_change_a_marker_inside_a_title(self):
+        self.name="讨论"+w.PREFIX+"的使用方式"
+        self.old_tail()
+        self.job()
+        self.assertEqual(self.rename(),w.DONE)
+        self.assertEqual(self.title(),w.PREFIX+self.name)
+        self.job("error",output=False)
+        self.assertEqual(self.rename(),w.CLEARED)
+        self.assertEqual(self.title(),self.name)
+
     def test_manual_old_suffix_or_reentry_is_never_claimed(self):
         self.old()
         self.sql("update threads set section_entered_at_ms=?",self.entered-5000)
-        self.assertIn("保留已有后缀",self.rename())
+        self.assertIn("保留已有标记",self.rename())
         self.assertFalse(self.calls)
 
     def test_manually_edited_title_protected(self):
@@ -535,14 +620,14 @@ class Queue(unittest.TestCase):
         self.sql("update threads set updated_at=?,updated_at_ms=?",self.t,self.t*1000)
         self.job()
         self.assertEqual(self.rename(),w.DONE)
-        self.assertEqual(self.title(),self.name+w.SUFFIX)
+        self.assertEqual(self.title(),w.PREFIX+self.name)
 
     def test_protected_title_cannot_block_original_user_intake(self):
         self.sql("update threads set name=null,thread_source='user'")
         self.assertEqual(self.read(),w.SUBMIT)
         self.job()
         self.assertEqual(self.rename(),w.DONE)
-        self.assertEqual(self.title(),"test"+w.SUFFIX)
+        self.assertEqual(self.title(),w.PREFIX+"test")
 
     def test_gone_or_contradictory_success_revokes(self):
         for case in ("running","error","failed","gone","mismatch"):
@@ -601,7 +686,7 @@ class Queue(unittest.TestCase):
         p=dict(id=self.id,worker="w",entered=self.entered,version=self.ms,idle=43200,step="marked",
                integration="no-output",finished=self.t+3,output=False)
         active=dict(binding=prior,verified=self.now,tests=self.now-30,pilot=p)
-        cur=dict(version="1.2.2",previous="1.1.0",releases={"1.1.0":old,"1.2.2":"0"*64})
+        cur=dict(version="1.2.3",previous="1.1.0",releases={"1.1.0":old,"1.2.3":"0"*64})
         files={"bin/codex.exe":"1"*64,"bin/codex-app-server.exe":"2"*64}
         with patch.object(lc,"_state",return_value=cur),patch.object(lc,"_manifest",return_value=files) as manifests, \
                 patch.object(gate,"stamp",return_value=identity["cliStamp"]), \
@@ -641,8 +726,8 @@ class Queue(unittest.TestCase):
             self.assertIsNone(check())
 
         # Use the actual read-only proof query for a synthetic archived pilot.
-        latest="67fd4a187a63ba065f1842cf28cb97a950197523ed172f3ad75cb1f0cd5edbbd"
-        cur["releases"]["1.2.1"]=latest
+        cur["releases"]["1.2.1"]="67fd4a187a63ba065f1842cf28cb97a950197523ed172f3ad75cb1f0cd5edbbd"
+        cur["releases"]["1.2.2"]="1c701d5476b25b36bebd8e57b3a839717e6bc38d639c8388db09fa5bcce68ab3"
         self.sql("update threads set archived=1,thread_section_id=null")
         db="memories_v2_1"
         self.job(output=True,ended=p["finished"])
@@ -665,16 +750,26 @@ class Queue(unittest.TestCase):
             self.assertIsNone(evaluate(None,pilot=direct))
             mid_trial=evaluate("1.2.0",pilot=direct)
             self.assertEqual(mid_trial["version"],"1.2.0")
-            latest_trial=evaluate("1.2.1",pilot=direct)
-            self.assertEqual(latest_trial["version"],"1.2.1")
-            inherit=lambda ev:evaluate("1.2.1",prior_engine_trial=ev)
+            earlier_trial=evaluate("1.2.1",pilot=direct)
+            self.assertEqual(earlier_trial["version"],"1.2.1")
+            self.assertEqual(evaluate("1.2.1",prior_engine_trial=mid_trial),mid_trial)
+            self.assertIsNone(evaluate("1.2.1",prior_engine_trial=earlier_trial))
+            latest_trial=evaluate("1.2.2",pilot=direct)
+            self.assertEqual(latest_trial["version"],"1.2.2")
+            inherit=lambda ev:evaluate("1.2.2",prior_engine_trial=ev)
             self.assertEqual(inherit(mid_trial),mid_trial)
+            self.assertEqual(inherit(earlier_trial),earlier_trial)
             self.assertIsNone(inherit(latest_trial))
+            w.append(self.log,dict(ready,target=w.digest("（可归档）待归档版本兼容性测试")),w.DONE)
+            self.assertIsNone(inherit(earlier_trial))
+            self.assertIsNone(evaluate("1.2.2",pilot=direct))
+            w.append(self.log,ready,w.DONE)
             self.assertIsNone(inherit(dict(mid_trial,integration="no-output")))
             self.assertIsNone(inherit(dict(mid_trial,verified=self.now+3)))
-            self.assertIsNone(evaluate("1.2.1",pilot=direct,prior_engine_trial=mid_trial))
-            with patch.dict(cur["releases"],{"1.2.1":"9"*64}):
-                self.assertIsNone(evaluate("1.2.1",pilot=direct))
+            self.assertIsNone(evaluate("1.2.2",pilot=direct,prior_engine_trial=mid_trial))
+            with patch.dict(cur["releases"],{"1.2.2":"9"*64}):
+                self.assertIsNone(evaluate("1.2.2",pilot=direct))
+                self.assertIsNone(inherit(earlier_trial))
             manifests.side_effect=[files,files,dict(files,**{"bin/codex.exe":"9"*64})]
             self.assertIsNone(inherit(mid_trial))
             manifests.side_effect=None
@@ -686,6 +781,7 @@ class Queue(unittest.TestCase):
             self.sql("delete from stage1_outputs",db=db)
             w.append(self.log,rec,w.DONE)
             self.assertEqual(inherit(passed),passed)
+            self.assertEqual(evaluate("1.2.1",prior_engine_trial=passed),passed)
             original=dict(rec,file=[1,42,73])
             migrated=dict(original,action="mark-ready",target=ready["target"],content_ms=self.ms)
             for changed in ({"file":[2,42,73]},{}):

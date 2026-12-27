@@ -278,9 +278,10 @@ def same_engine_proof(data, active, binding):
     from wait_archive import read_history, digest, DONE
     known = {"1.1.0":"4a69bee7f62ed4eb6276789257cb623813e04ab4eec65751652ca496fe5664a4",
              "1.2.0":"ca92bd261c6bc5cfee8fc08067a5aeecc2ab98b9f0cc9c605854fc49703e337d",
-             "1.2.1":"67fd4a187a63ba065f1842cf28cb97a950197523ed172f3ad75cb1f0cd5edbbd"}
+             "1.2.1":"67fd4a187a63ba065f1842cf28cb97a950197523ed172f3ad75cb1f0cd5edbbd",
+             "1.2.2":"1c701d5476b25b36bebd8e57b3a839717e6bc38d639c8388db09fa5bcce68ab3"}
     state = lc._state(data.parent / "current.json")
-    if not state or state["version"] != "1.2.2" or state["previous"] not in known:
+    if not state or state["version"] != "1.2.3" or state["previous"] not in known:
         return None
     previous = state["previous"]
     old_manifest = known[previous]
@@ -301,14 +302,15 @@ def same_engine_proof(data, active, binding):
     p = active.get("pilot") or {}
     prior = active.get("prior_engine_trial")
     if prior is not None:
-        # 1.2.0 and 1.2.1 retained the identity of the original pilot.
+        # The earlier 1.2.x releases retained the identity of the original pilot.
         # Require its unique completed receipt and recheck the original V2
         # job against the current idle limit. Never trust a chain of flags.
         if not isinstance(prior, dict) or p:
             return None
         origin = prior.get("version")
         verified = prior.get("verified")
-        origins = {"1.2.0": ("1.1.0",), "1.2.1": ("1.1.0", "1.2.0")}
+        origins = {"1.2.0": ("1.1.0",), "1.2.1": ("1.1.0", "1.2.0"),
+                   "1.2.2": ("1.1.0", "1.2.0", "1.2.1")}
         if (origin not in origins.get(previous, ())
                 or type(verified) is not int or not 0 < verified <= active["verified"]
                 or prior.get("manifest") != known[origin]
@@ -362,6 +364,7 @@ def same_engine_proof(data, active, binding):
     if prior is None:
         rec = history.get(f"{p['id']}/{p['entered']}", {})
     sec = p["version"] // 1000
+    # All eligible releases wrote suffixes. A new prefix is not historical evidence.
     action, suffix = ("add","（已提取）") if origin == "1.1.0" else ("mark-ready","（可归档）")
     if (rec.get("state") != DONE or rec.get("action") != action
             or rec.get("target") != digest("待归档版本兼容性测试"+suffix)

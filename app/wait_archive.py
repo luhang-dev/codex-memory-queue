@@ -17,9 +17,15 @@ from rollout_files import resolve_rollout
 SECTION = None  # Bound once by the worker after reading this installation.
 NAME = "待归档"
 OLD_SUFFIX = "（已提取）"
-SUFFIX = "（可归档）"
-REVIEW_SUFFIX = "（需核查）"
-MARKS = (OLD_SUFFIX, SUFFIX, REVIEW_SUFFIX)
+PREFIX = "（可归档）"
+REVIEW_PREFIX = "（需核查）"
+MARKS = (OLD_SUFFIX, PREFIX, REVIEW_PREFIX)
+# A match requires the full recorded title, a known action and the correct end.
+# Reverting to an earlier helper leaves the new actions unrecognized and safe.
+PLACEMENTS = {"add": (OLD_SUFFIX, False), "mark-ready": (PREFIX, False),
+              "mark-review": (REVIEW_PREFIX, False), "prefix-ready": (PREFIX, True),
+              "prefix-review": (REVIEW_PREFIX, True)}
+REMOVALS = ("clear", "remove-mark", "remove-prefix")
 EXCLUDED = {"disabled": "该条关闭了记忆，不参加记忆处理",
             "polluted": "官方因外部上下文保护将该条排除，不参加记忆处理"}
 NATURAL = "等待官方自然处理，不主动提取"
@@ -87,6 +93,24 @@ def digest(name):
     return hashlib.sha256(name.encode("utf8")).hexdigest()
 
 
+def has_marker(name):
+    return name.startswith(MARKS) or name.endswith(MARKS)
+
+
+def split_owned(name, item):
+    """Only remove an exact helper-owned edge, never search/replace title text."""
+    if item.get("target") != digest(name) or item.get("action") not in PLACEMENTS:
+        return None
+    mark, front = PLACEMENTS[item["action"]]
+    if item.get("prefix" if front else "suffix", mark) != mark:
+        return None
+    base = name.removeprefix(mark) if front else name.removesuffix(mark)
+    if (base == name or not base.strip() or has_marker(base)
+            or ("base" in item and item["base"] != digest(base))):
+        return None
+    return mark, front
+
+
 def checked_file(home, tid, declared, mode):
     """Keep the declared path for V2. A compressed file needs a logical size."""
     physical, size = resolve_rollout(home, declared, tid)
@@ -125,10 +149,13 @@ class Check:
     deadline_ms: int | None = None
     expired: bool = False
     proof_lost: bool = False
+    front: bool = False
 
     @property
     def base(self):
-        return self.name.removesuffix(self.owned) if self.owned else (self.name or self.preview)
+        if not self.owned:
+            return self.name or self.preview
+        return self.name.removeprefix(self.owned) if self.front else self.name.removesuffix(self.owned)
 
     @property
     def request(self):
@@ -261,7 +288,7 @@ def assess(home, section, tid, now, history, *, intake=False, desktop=None):
             return "移入时间异常", None
         key = f"{tid}/{stamp}"
         last = history.get(key)
-        if last and last.get("action") not in ("add", "clear", "mark-ready", "mark-review", "remove-mark"):
+        if last and last.get("action") not in PLACEMENTS and last.get("action") not in REMOVALS:
             return LEGACY, None
         if row["is_pinned"]:
             return "已置顶，取消置顶后自动复查", None
@@ -320,13 +347,14 @@ def assess(home, section, tid, now, history, *, intake=False, desktop=None):
         proof = (row["status"], row["input_watermark"], row["last_success_watermark"], row["output_version"])
         ms = row["updated_at_ms"]
         content_ms, discarded = ms, 0
-        owned = None
+        owned, front = None, False
         matches = last is not None and last.get("target") == digest(name)
         same_file = last is not None and tuple(last.get("file", ())) == stat_key
         if last and matches and last["state"] in (DONE, STALE, REVIEWED):
-            owned = last.get("suffix", OLD_SUFFIX)
-            if owned not in MARKS or not name.endswith(owned):
+            placed = split_owned(name, last)
+            if not placed:
                 return UNKNOWN, None
+            owned, front = placed
         if last and last["state"] != UNKNOWN:
             if last["state"] not in (DONE, STALE, CLEARED, REVIEWED):
                 return UNKNOWN, None
@@ -367,7 +395,8 @@ def assess(home, section, tid, now, history, *, intake=False, desktop=None):
         check = Check(key, ms, stamp, row["rollout_path"], name, stat_key,
                       row["finished_at"], proof, tuple(children), row["memory_mode"],
                       early, content_ms, discarded, owned, preview=preview,
-                      source=row["thread_source"], child_files=tuple(child_files), proof_lost=lost)
+                      source=row["thread_source"], child_files=tuple(child_files), proof_lost=lost,
+                      front=front)
         deadline = natural_deadline(row, check, mem, now)
         if deadline is not None:
             check = replace(check, deadline_ms=deadline, expired=int(now*1000) > deadline)
@@ -399,9 +428,9 @@ def assess(home, section, tid, now, history, *, intake=False, desktop=None):
         if last and same_file and not matches and last["state"] in (DONE, REVIEWED):
             # A removed marker on the very same base is an intentional opt-out.
             # A different base belongs to the new author. Never restore our old title.
-            prior_suffix = last.get("suffix", OLD_SUFFIX)
-            if (check.base.endswith(MARKS) or (prior_suffix in MARKS
-                    and last.get("target") == digest(check.base + prior_suffix))):
+            prior, was_front = PLACEMENTS.get(last["action"], ("", False))
+            former = prior + check.base if was_front else check.base + prior
+            if has_marker(check.base) or (prior and last.get("target") == digest(former)):
                 manual = True
         if now * 1000 - content_ms < 90000:
             if owned:
@@ -418,30 +447,30 @@ def assess(home, section, tid, now, history, *, intake=False, desktop=None):
         if outcome != SUBMIT:
             if not check.base.strip():
                 return "需核查，未取得正式标题，命名后复核", None
-            if not owned and check.base.endswith(MARKS):
-                return "需核查，保留已有后缀，无法确认来自助手", None
+            if not owned and has_marker(check.base):
+                return "需核查，保留已有标记，无法确认来自助手", None
         if outcome == READY:
-            if (owned == SUFFIX and last["state"] == DONE and last["version"] == ms and same_file
+            if (front and owned == PREFIX and last["state"] == DONE and last["version"] == ms and same_file
                     and last.get("mode") == check.mode and tuple(last.get("proof", ())) == check.proof
                     and last.get("finished") == check.finished and last.get("expired", False) == check.expired
                     and last.get("proof_lost", False) == check.proof_lost):
                 return DONE, check
             return READY, check
-        if owned in (SUFFIX, OLD_SUFFIX):
+        if owned in (PREFIX, OLD_SUFFIX):
             return STALE, check
         # A changed chat must not inherit the previous review or its deadline.
-        if owned == REVIEW_SUFFIX and not same_file:
+        if owned == REVIEW_PREFIX and not same_file:
             return STALE, check
         if outcome == "官方提取中":
             return outcome, check
         if isinstance(outcome, NeedsReview) or (check.deadline_ms is None and overdue(check, now, mem)
-                                                and check.base and (owned or not check.base.endswith(MARKS))):
+                                                and check.base and (owned or not has_marker(check.base))):
             reason = outcome.reason if isinstance(outcome, NeedsReview) else "等待时间较长，仍未取得最新官方回执"
             # A long quota wait must not strand a still-eligible ordinary chat.
             # This flag is never set for agent-created or unsupported sources.
             check = replace(check, reason=reason, retry_early=(outcome == SUBMIT))
-            return (REVIEWED if owned == REVIEW_SUFFIX else REVIEW), check
-        if owned == REVIEW_SUFFIX:
+            return (REVIEWED if front and owned == REVIEW_PREFIX else REVIEW), check
+        if owned == REVIEW_PREFIX:
             return STALE, check
         if outcome == SUBMIT:
             waiting = wait_reason(home, tid, check, desktop)
@@ -610,9 +639,11 @@ def confirm(client, home, section, tid, log, receipt, clock):
     status, after = current()
     if status != RECOVER or not listed(client, tid, section, after) or current() != (status, after):
         return UNKNOWN
-    if receipt["action"] in ("clear", "remove-mark"):
+    if receipt["action"] in REMOVALS:
         state = CLEARED
-    elif receipt["action"] == "mark-review":
+    elif not split_owned(after.name, receipt):
+        return UNKNOWN
+    elif receipt["action"] in ("mark-review", "prefix-review"):
         state = REVIEWED
     else:
         state = DONE
@@ -661,17 +692,17 @@ def try_mark(home, section, tid, history, log, server=Server, clock=time.time, g
         if status == RECOVER:
             return confirm(client, home, section, tid, log, history[before.key], clock)
         base = before.base
-        if not base or base.endswith(MARKS):
+        if not base or has_marker(base):
             return MANUAL
         if status == STALE:
             if not before.owned:
                 return MANUAL
-            action, suffix = "remove-mark", ""
+            action, prefix = "remove-prefix", ""
         elif status == REVIEW:
-            action, suffix = "mark-review", REVIEW_SUFFIX
+            action, prefix = "prefix-review", REVIEW_PREFIX
         else:
-            action, suffix = "mark-ready", SUFFIX
-        target = base + suffix
+            action, prefix = "prefix-ready", PREFIX
+        target = prefix + base
         if wait_reason(home, tid, before, desktop):
             return BUSY
         if decision(home, section, tid, clock(), history) != (status, before):
@@ -688,12 +719,13 @@ def try_mark(home, section, tid, history, log, server=Server, clock=time.time, g
                    expired=before.expired, proof_lost=before.proof_lost,
                    finished=before.finished, proof=before.proof)
             return DONE if status == READY else REVIEWED
-        # Distinct actions make pre-1.2 readers defer instead of stacking suffixes.
+        # Distinct actions make pre-1.2.3 readers defer instead of stacking markers.
+        from_preview = bool(before.preview or (before.owned and history[before.key].get("from_preview")))
         receipt = dict(key=before.key, version=before.version, action=action, file=before.file,
                        content_ms=before.content_ms, discarded=before.discarded, mode=before.mode,
                        early=before.early, expired=before.expired, proof_lost=before.proof_lost,
-                       base=digest(base), from_preview=bool(before.preview),
-                       suffix=suffix, finished=before.finished, proof=before.proof,
+                       base=digest(base), from_preview=from_preview,
+                       prefix=prefix, finished=before.finished, proof=before.proof,
                        target=digest(target), state=UNKNOWN)
         append(log, receipt, UNKNOWN)
         try:
@@ -799,7 +831,7 @@ def run(home, section, root, execute=False, accelerate=False, gate=None):
                     result = try_mark(home, section, tid, history, log, gate=gate)
                     if result == STALE:
                         # The native legacy rename can change metadata. If this
-                        # invalidated our new suffix, only undo our own write.
+                        # invalidated our new marker, only undo our own write.
                         history = read_history(log)
                         result, check = inspect_item()
                         if result == STALE and check and check.owned:

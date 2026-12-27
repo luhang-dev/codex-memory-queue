@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="262" viewBox="0 0 1120 262" role="img" aria-labelledby="title desc">
   <title id="title">一条聊天从待归档到手动归档</title>
-  <desc id="desc">将“周末菜单”移到待归档，等待助手核验。看到“周末菜单（可归档）”且没有续聊后，用户手动归档。</desc>
+  <desc id="desc">将“周末菜单”移到待归档，等待助手核验。看到“（可归档）周末菜单”且没有续聊后，用户手动归档。</desc>
   <rect width="1120" height="262" rx="22" fill="#f2f6fa"/>
   <g stroke="#61748b" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
     <path d="M211 70h135m-10-10 10 10-10 10M491 70h135m-10-10 10 10-10 10M771 70h135m-10-10 10 10-10 10"/>
@@ -26,8 +26,8 @@
     </g>
     <g fill="#40556e" font-size="21">
       <text x="140" y="204">选中「周末菜单」</text>
-      <text x="420" y="204">可以先做其他事</text>
-      <text x="700" y="204">周末菜单<tspan fill="#07644b">（可归档）</tspan></text>
+      <text x="420" y="204">等待时不加标记</text>
+      <text x="700" y="204"><tspan fill="#07644b">（可归档）</tspan>周末菜单</text>
       <text x="980" y="204">在 Codex 点「归档」</text>
     </g>
   </g>
